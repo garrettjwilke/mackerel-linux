@@ -34,6 +34,9 @@
 #include <linux/rtc.h>
 
 #include <asm/setup.h>
+#ifdef CONFIG_MACPLUS
+#include <asm/macplus.h>
+#endif
 #include <asm/bootinfo.h>
 #include <asm/irq.h>
 #include <asm/machdep.h>
@@ -93,6 +96,10 @@ void __init setup_arch(char **cmdline_p)
 #endif /* CONFIG_BOOTPARAM */
 
 	process_uboot_commandline(&command_line[0], sizeof(command_line));
+
+#ifdef CONFIG_MACPLUS
+	macplus_boot_cmdline(&command_line[0], sizeof(command_line));
+#endif
 
 	pr_info("uClinux with CPU " CPU_NAME "\n");
 

@@ -3342,9 +3342,14 @@ void __init setup_per_cpu_areas(void)
  */
 void __init setup_per_cpu_areas(void)
 {
+#ifdef CONFIG_NUGGET
+	/* (a tiny machine: start small; more chunks come if they're needed) */
+	const size_t unit_size = PCPU_MIN_UNIT_SIZE;
+#else
 	const size_t unit_size =
 		roundup_pow_of_two(max_t(size_t, PCPU_MIN_UNIT_SIZE,
 					 PERCPU_DYNAMIC_RESERVE));
+#endif
 	struct pcpu_alloc_info *ai;
 	void *fc;
 

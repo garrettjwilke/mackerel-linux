@@ -314,6 +314,31 @@ static inline void activate_mm(struct mm_struct *prev_mm,
 
 #include <asm-generic/mmu_context.h>
 
+#elif defined(CONFIG_LISA) /* !CONFIG_MMU, the Lisa: its MMU's windows */
+
+#include <asm-generic/mm_hooks.h>
+#include <asm/lisa_mmu.h>
+
+static inline void switch_mm(struct mm_struct *prev, struct mm_struct *next,
+			     struct task_struct *tsk)
+{
+	lisa_switch_mm(next);
+}
+
+#define activate_mm activate_mm
+static inline void activate_mm(struct mm_struct *prev, struct mm_struct *next)
+{
+	lisa_switch_mm(next);
+}
+
+#define destroy_context destroy_context
+static inline void destroy_context(struct mm_struct *mm)
+{
+	lisa_destroy_context(mm);
+}
+
+#include <asm-generic/mmu_context.h>
+
 #else /* !CONFIG_MMU */
 
 #include <asm-generic/nommu_context.h>

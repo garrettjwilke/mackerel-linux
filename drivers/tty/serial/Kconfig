@@ -733,6 +733,20 @@ config SERIAL_MCF_CONSOLE
 	help
 	  Enable a ColdFire internal serial port to be the system console.
 
+config SERIAL_MACPLUS_SCC
+	bool "Macintosh Plus serial ports (Z8530) support"
+	depends on MACPLUS
+	select SERIAL_CORE
+	help
+	  The modem port (ttyS0, SCC channel A) and printer port (ttyS1,
+	  SCC channel B) of the Apple Macintosh Plus.
+
+config SERIAL_MACPLUS_SCC_CONSOLE
+	bool "Console on the Macintosh Plus modem port"
+	depends on SERIAL_MACPLUS_SCC
+	select SERIAL_CORE_CONSOLE
+	default y
+
 config SERIAL_PMACZILOG
 	tristate "Mac or PowerMac z85c30 ESCC support"
 	depends on (M68K && MAC) || PPC_PMAC

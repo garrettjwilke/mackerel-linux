@@ -1068,7 +1068,11 @@ EXPORT_SYMBOL(filemap_invalidate_unlock_two);
  * at a cost of "thundering herd" phenomena during rare hash
  * collisions.
  */
+#ifdef CONFIG_NUGGET
+#define PAGE_WAIT_TABLE_BITS 4	/* (tiny machines) */
+#else
 #define PAGE_WAIT_TABLE_BITS 8
+#endif
 #define PAGE_WAIT_TABLE_SIZE (1 << PAGE_WAIT_TABLE_BITS)
 static wait_queue_head_t folio_wait_table[PAGE_WAIT_TABLE_SIZE] __cacheline_aligned;
 

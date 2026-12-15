@@ -15,6 +15,9 @@
 #include <linux/backing-dev.h>
 #include <linux/ramfs.h>
 #include <linux/folio_batch.h>
+#ifdef CONFIG_LISA
+#include <asm/lisa_mmu.h>
+#endif
 #include <linux/mman.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
@@ -84,19 +87,61 @@ int ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize)
 
 	/* allocate enough contiguous pages to be able to satisfy the
 	 * request */
+	npages = (newsize + PAGE_SIZE - 1) >> PAGE_SHIFT;
+#ifdef CONFIG_LISA
+	/*
+	 * The Lisa: a big program's copy (one run from the ProFile) can't
+	 * often have an aligned power of two once memory is in pieces: then
+	 * any run of pages, swapping sleeping processes out for one
+	 * (mm/nommu.c's lisa_alloc_run). Its pages come split.
+	 */
+	pages = alloc_pages(gfp | __GFP_NORETRY | __GFP_NOWARN, order);
+	if (!pages) {
+		void *run = lisa_alloc_run(npages);
+
+		if (!run) {
+			lisa_note("ramfs", newsize);
+			return -ENOMEM;
+		}
+		pages = virt_to_page(run);
+		goto split;
+	}
+#elif defined(CONFIG_NUGGET)
+	/*
+	 * The Plus: an aligned power of two, else any run of pages
+	 * (alloc_pages_run: a program's code runs from this copy, and needs
+	 * only to be in one piece).
+	 */
+	{
+		void *run = NULL;
+
+		pages = alloc_pages(gfp | __GFP_NORETRY | __GFP_NOWARN, order);
+		if (!pages)
+			run = alloc_pages_run(npages);
+		if (run) {
+			pages = virt_to_page(run);
+			goto split;
+		}
+		if (!pages)
+			return -ENOMEM;
+	}
+#else
 	pages = alloc_pages(gfp, order);
 	if (!pages)
 		return -ENOMEM;
+#endif
 
 	/* split the high-order page into an array of single pages */
 	xpages = 1UL << order;
-	npages = (newsize + PAGE_SIZE - 1) >> PAGE_SHIFT;
 
 	split_page(pages, order);
 
 	/* trim off any pages we don't actually require */
 	for (loop = npages; loop < xpages; loop++)
 		__free_page(pages + loop);
+#ifdef CONFIG_NUGGET
+split:
+#endif
 
 	/* clear the memory we allocated */
 	newsize = PAGE_SIZE * npages;
@@ -127,6 +172,43 @@ add_error:
 		__free_page(pages + loop++);
 	return ret;
 }
+
+#ifdef CONFIG_LISA
+/*
+ * The Lisa: an app's copy on the RAM disk that the desktop marked (the
+ * sticky bit) as it started it, when memory is short, is the app's alone:
+ * in its exec, no one else mapping it; the desktop deletes it after. Its
+ * code then becomes the program's own memory
+ * (binfmt_flat, do_mmap in mm/nommu.c) rather than a mapping of the file:
+ * a private copy, which compaction can move and swap can take with the
+ * program -- the RAM disk's pages are neither. Not copied, but taken: the
+ * file's pages themselves, out of the page cache (mm/nommu.c's
+ * lisa_take_file_pages).
+ */
+bool ramfs_lisa_consumable(struct file *file)
+{
+	struct inode *inode = file_inode(file);
+
+	return current->in_execve && file->f_op == &ramfs_file_operations &&
+	       S_ISREG(inode->i_mode) && (inode->i_mode & S_ISVTX) &&
+	       !mapping_mapped(inode->i_mapping);
+}
+
+/* and, its code mapped, the rest of it: read already (its data), and kept
+ * otherwise as long as the program runs (the mapping holds the file) */
+void ramfs_lisa_drop(struct file *file)
+{
+	struct inode *inode = file_inode(file);
+
+	if (!current->in_execve || file->f_op != &ramfs_file_operations ||
+	    !(inode->i_mode & S_ISVTX))
+		return;
+	inode_lock(inode);
+	truncate_inode_pages(inode->i_mapping, 0);
+	inode_unlock(inode);
+}
+
+#endif
 
 /*****************************************************************************/
 /*

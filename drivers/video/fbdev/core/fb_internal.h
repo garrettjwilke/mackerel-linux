@@ -46,8 +46,9 @@ struct fb_info *get_fb_info(unsigned int idx);
 void put_fb_info(struct fb_info *fb_info);
 int fb_blank_from_user(struct fb_info *info, int blank);
 
-/* fb_procfs.c */
-#if defined(CONFIG_FB_DEVICE)
+/* fb_procfs.c (without /proc, none: proc_create_seq()'s stub fails, and the
+ * framebuffers with it -- no /dev/fb0) */
+#if defined(CONFIG_FB_DEVICE) && defined(CONFIG_PROC_FS)
 int fb_init_procfs(void);
 void fb_cleanup_procfs(void);
 #else

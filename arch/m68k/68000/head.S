@@ -55,6 +55,11 @@ _ramstart:
 	.long	0
 _ramend:
 	.long	0
+#ifdef CONFIG_MACPLUS
+.global macplus_memtop
+macplus_memtop:				/* the RAM's top (MemTop): 2 MB, 2.5, 4... */
+	.long	0x400000
+#endif
 
 __HEAD
 
@@ -191,7 +196,27 @@ _copy_initmem:
  *****************************************************************************/
 	movel	#CONFIG_VECTORBASE,_ramvec	/* set vector base location */
 	movel	#CONFIG_RAMBASE,_rambase	/* set the base of RAM */
+#ifdef CONFIG_MACPLUS
+	/*
+	 * The Mac's RAM: the ROM's MemTop (low memory's 0x108, still as the
+	 * ROM left it), if it's 1 to 4 MB; Linux's end the same way below it
+	 * as CONFIG_RAMSIZE is below 4 MB (the screens and the sound buffer)
+	 */
+	movel	0x108, %d0
+	cmpl	#0x100000, %d0
+	bcs	.Lmemtop_odd
+	cmpl	#0x400000, %d0
+	bhi	.Lmemtop_odd
+	movel	%d0, macplus_memtop
+	subl	#(0x400000 - RAMEND), %d0
+	movel	%d0, _ramend
+	bra	.Lmemtop_done
+.Lmemtop_odd:
+	movel	#RAMEND, _ramend
+.Lmemtop_done:
+#else
 	movel	#RAMEND, _ramend		/* set end ram addr */
+#endif
 	lea	__bss_stop,%a1
 	movel	%a1,_ramstart
 

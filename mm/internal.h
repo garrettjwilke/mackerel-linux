@@ -1171,6 +1171,34 @@ static inline void mlock_new_folio(struct folio *folio) { }
 static inline bool need_mlock_drain(int cpu) { return false; }
 static inline void mlock_drain_local(void) { }
 static inline void mlock_drain_remote(int cpu) { }
+
+#ifdef CONFIG_LISA
+#include <asm/lisa_mmu.h>
+#endif
+/*
+ * Where an address in a mapping is in memory: the address itself, but on
+ * the Lisa a mapping may be shown to its process through a window of the
+ * MMU (arch/m68k/68000/lisa/mmu.c): its memory is the region's.
+ */
+static inline unsigned long nommu_vma_phys(struct vm_area_struct *vma,
+					   unsigned long addr)
+{
+#ifdef CONFIG_LISA
+	struct vm_region *r = vma->vm_region;
+
+	/* (for a mapping without a window, the address itself again; its
+	 * memory may be two runs: lisa_region_phys) */
+	if (r)
+		return lisa_region_phys(r, ((vma->vm_pgoff - r->vm_pgoff) << PAGE_SHIFT) +
+					(addr - vma->vm_start));
+#endif
+	return addr;
+}
+
+static inline bool nommu_vma_windowed(struct vm_area_struct *vma)
+{
+	return nommu_vma_phys(vma, vma->vm_start) != vma->vm_start;
+}
 #endif /* !CONFIG_MMU */
 
 #ifdef CONFIG_NUMA

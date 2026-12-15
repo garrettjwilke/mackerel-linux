@@ -7,7 +7,11 @@
  * The implementation of the wait_bit*() and related waiting APIs:
  */
 
+#ifdef CONFIG_NUGGET
+#define WAIT_TABLE_BITS 4	/* (tiny machines) */
+#else
 #define WAIT_TABLE_BITS 8
+#endif
 #define WAIT_TABLE_SIZE (1 << WAIT_TABLE_BITS)
 
 static wait_queue_head_t bit_wait_table[WAIT_TABLE_SIZE] __cacheline_aligned;

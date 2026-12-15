@@ -717,6 +717,19 @@ struct vm_region {
 	int		vm_usage;	/* region usage count (access under nommu_region_sem) */
 	bool		vm_icache_flushed : 1; /* true if the icache has been flushed for
 						* this region */
+#ifdef CONFIG_LISA
+	unsigned int	lisa_slot;	/* swapped out (arch/m68k/68000/lisa/swap.c):
+					 * its first slot + 1; vm_start is 0 */
+	unsigned long	lisa_split;	/* in two runs of RAM (its window joins
+					 * them): the first's bytes, from vm_start,
+					 * the rest at lisa_phys2; 0, one run */
+	unsigned long	lisa_phys2;
+	unsigned int	lisa_kept;	/* in RAM, but read-only and its copy in
+					 * swap still good: those slots (first + 1,
+					 * lisa_kept_n of them), kept for its next
+					 * time out, which writes nothing */
+	unsigned int	lisa_kept_n;
+#endif
 };
 
 #ifdef CONFIG_USERFAULTFD

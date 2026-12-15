@@ -111,6 +111,34 @@ void pipe_double_lock(struct pipe_inode_info *pipe1,
 	pipe_lock(pipe2);
 }
 
+#ifdef CONFIG_NUGGET
+/*
+ * The Mac Plus keeps no pages in each pipe (PIPE_PREALLOC_KEEP 0: memory),
+ * but one spare page for all of them: with one CPU, a message is mostly
+ * written and read before the next, so the page a read frees is the one
+ * the next write wants -- without the page allocator, which on the 68000
+ * cost more than the rest of a write.
+ */
+static struct page *pipe_spare;
+
+static struct page *pipe_alloc_page(void)
+{
+	struct page *page = xchg(&pipe_spare, NULL);
+
+	return page ? page : alloc_page(GFP_HIGHUSER | __GFP_ACCOUNT);
+}
+
+static void pipe_free_page(struct page *page)
+{
+	if (page_count(page) == 1 && !cmpxchg(&pipe_spare, NULL, page))
+		return;
+	put_page(page);
+}
+#else
+#define pipe_alloc_page()	alloc_page(GFP_HIGHUSER | __GFP_ACCOUNT)
+#define pipe_free_page(page)	put_page(page)
+#endif
+
 static struct page *anon_pipe_prealloc_pop(struct anon_pipe_prealloc *prealloc)
 {
 	if (!prealloc->count)
@@ -155,7 +183,7 @@ static void anon_pipe_prefill_and_lock(struct pipe_inode_info *pipe, size_t tota
 	}
 
 	while (n < need) {
-		struct page *page = alloc_page(GFP_HIGHUSER | __GFP_ACCOUNT);
+		struct page *page = pipe_alloc_page();
 
 		if (!page)
 			break;
@@ -171,7 +199,7 @@ static void anon_pipe_prefill_and_lock(struct pipe_inode_info *pipe, size_t tota
 	 * effect
 	 */
 	while (n)
-		put_page(pages[--n]);
+		pipe_free_page(pages[--n]);
 }
 
 /*
@@ -188,7 +216,7 @@ static void anon_pipe_trim_and_unlock(struct pipe_inode_info *pipe)
 	mutex_unlock(&pipe->mutex);
 
 	while (nexcess)
-		put_page(excess[--nexcess]);
+		pipe_free_page(excess[--nexcess]);
 }
 
 static struct page *anon_pipe_get_page(struct pipe_inode_info *pipe)
@@ -201,7 +229,7 @@ static struct page *anon_pipe_get_page(struct pipe_inode_info *pipe)
 		return page;
 
 	/* FWIW: This is called with pipe->mutex held */
-	return alloc_page(GFP_HIGHUSER | __GFP_ACCOUNT);
+	return pipe_alloc_page();
 }
 
 static void anon_pipe_put_page(struct pipe_inode_info *pipe,
@@ -211,7 +239,7 @@ static void anon_pipe_put_page(struct pipe_inode_info *pipe,
 	    anon_pipe_prealloc_push(&pipe->prealloc, page))
 		return;
 
-	put_page(page);
+	pipe_free_page(page);
 }
 
 static void anon_pipe_buf_release(struct pipe_inode_info *pipe,
@@ -483,8 +511,15 @@ static ssize_t
 fifo_pipe_read(struct kiocb *iocb, struct iov_iter *to)
 {
 	int ret = anon_pipe_read(iocb, to);
+#ifndef CONFIG_NUGGET
+	/*
+	 * (Mac Plus: a FIFO's times aren't kept. Nano-X talks over FIFOs, two
+	 * reads and writes a key typed, and each stamp is 64-bit time math
+	 * and a dirtied inode: milliseconds on a 68000, for times nobody reads.)
+	 */
 	if (ret > 0)
 		file_accessed(iocb->ki_filp);
+#endif
 	return ret;
 }
 
@@ -679,7 +714,7 @@ static ssize_t
 fifo_pipe_write(struct kiocb *iocb, struct iov_iter *from)
 {
 	int ret = anon_pipe_write(iocb, from);
-	if (ret > 0) {
+	if (!IS_ENABLED(CONFIG_NUGGET) && ret > 0) {	/* (see fifo_pipe_read) */
 		struct file *filp = iocb->ki_filp;
 		if (sb_start_write_trylock(file_inode(filp)->i_sb)) {
 			int err = file_update_time(filp);

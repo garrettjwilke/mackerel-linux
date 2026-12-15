@@ -1845,6 +1845,15 @@ void sched_init_dl_servers(void)
 	struct rq *rq;
 	struct sched_dl_entity *dl_se;
 
+	/*
+	 * Mac Plus: no fair server. It keeps real-time tasks from starving
+	 * the rest, and there are none here; each tick it re-armed its hrtimer
+	 * (64-bit division and all), ~30% of a tick, 15% of the CPU even
+	 * when idle. Unset (not a dl_server), it never starts.
+	 */
+	if (IS_ENABLED(CONFIG_NUGGET))
+		return;
+
 	for_each_online_cpu(cpu) {
 		u64 runtime =  50 * NSEC_PER_MSEC;
 		u64 period = 1000 * NSEC_PER_MSEC;

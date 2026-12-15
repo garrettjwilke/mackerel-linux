@@ -147,6 +147,67 @@ static inline void bit_putcs_unaligned(struct vc_data *vc,
 
 }
 
+/*
+ * A 1-bit screen in ordinary RAM (the Mac Plus's) and a font under 8 pixels
+ * wide (its 6x11): each glyph's rows shifted straight onto the screen, not
+ * padded into a string image a glyph at a time and that image then copied
+ * onto the screen -- half the work, the console's text about twice as fast.
+ * False: not such a screen, the usual way then.
+ */
+static bool bit_putcs_direct(struct vc_data *vc, struct fb_info *info,
+			     const unsigned short *s, int count, int yy, int xx,
+			     int fg, int bg, u32 attribute, u8 *buf)
+{
+	u32 fw = vc->vc_font.width, h = vc->vc_font.height;
+	u32 pitch = info->fix.line_length, x = xx * fw, y = yy * h;
+	u16 charmask = vc->vc_hi_font_mask ? 0x1ff : 0xff;
+	unsigned int charcnt = vc->vc_font.charcount;
+	u8 fgm = (fg & 1) ? 0xff : 0, bgm = (bg & 1) ? 0xff : 0;
+	u8 cm = (u8)(0xff << (8 - fw));		/* a glyph row's bits: the top fw */
+	u8 *row;
+
+	if (info->var.bits_per_pixel != 1 || !(info->flags & FBINFO_READS_FAST) ||
+	    !info->screen_buffer || fw >= 8 || y + h > info->var.yres)
+		return false;
+	row = (u8 *)info->screen_buffer + y * pitch;
+	while (count-- > 0 && x + fw <= info->var.xres) {
+		u16 ch = scr_readw(s++) & charmask;
+		unsigned int sh = 8 - (x & 7), i;
+		u16 m = (u16)cm << sh;		/* where it goes, in 2 bytes */
+		u8 mh = m >> 8, ml = m, nmh = ~mh, nml = ~ml;
+		u8 *d = row + x / 8;
+		const u8 *src;
+
+		if (ch >= charcnt)
+			ch = 0;
+		/* (16 bits by 16: the 68000's own multiply, not __mulsi3) */
+		src = vc->vc_font.data + (u32)(u16)ch * (u16)h;
+		if (attribute) {
+			update_attr(buf, src, attribute, vc);
+			src = buf;
+		}
+		/* a row's bits: the glyph's, inverted (white on black), or
+		 * all fg (fg == bg) */
+		if (!ml) {			/* within one byte */
+			for (i = 0; i < h; i++, d += pitch) {
+				u8 g = fgm == bgm ? fgm : src[i] ^ bgm;
+
+				*d = (*d & nmh) | (((u16)g << sh >> 8) & mh);
+			}
+		} else {
+			for (i = 0; i < h; i++, d += pitch) {
+				u8 g = fgm == bgm ? fgm : src[i] ^ bgm;
+				u16 v = (u16)g << sh;
+
+				d[0] = (d[0] & nmh) | ((v >> 8) & mh);
+				d[1] = (d[1] & nml) | (v & ml);
+			}
+		}
+		x += fw;
+	}
+	return true;
+}
+
 static void bit_putcs(struct vc_data *vc, struct fb_info *info,
 		      const unsigned short *s, int count, int yy, int xx,
 		      int fg, int bg)
@@ -180,6 +241,9 @@ static void bit_putcs(struct vc_data *vc, struct fb_info *info,
 		if (!buf)
 			return;
 	}
+
+	if (bit_putcs_direct(vc, info, s, count, yy, xx, fg, bg, attribute, buf))
+		count = 0;
 
 	while (count) {
 		if (count > maxcnt)

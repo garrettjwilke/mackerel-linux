@@ -340,12 +340,27 @@ static struct inode *romfs_iget(struct super_block *sb, unsigned long pos)
 		if (nextfh & ROMFH_EXEC)
 			mode |= S_IXUGO;
 		break;
-	case ROMFH_SYM:
-		i->i_op = &page_symlink_inode_operations;
-		inode_nohighmem(i);
-		i->i_data.a_ops = &romfs_aops;
+	case ROMFH_SYM: {
+		/*
+		 * An image held in memory: the link's target where it is
+		 * there, if a NUL ends it (the padding after it, when it's
+		 * not a multiple of 16 bytes long) -- not read into a page of
+		 * its own (4 KB, zeroed, copied into) for each link, as most
+		 * of /bin's, the first time each is followed.
+		 */
+		const char *t = romfs_dev_direct(sb, inode->i_dataoffset, i->i_size + 1);
+
+		if (t && !t[i->i_size] && !memchr(t, 0, i->i_size)) {
+			i->i_link = (char *)t;
+			i->i_op = &simple_symlink_inode_operations;
+		} else {
+			i->i_op = &page_symlink_inode_operations;
+			inode_nohighmem(i);
+			i->i_data.a_ops = &romfs_aops;
+		}
 		mode |= S_IRWXUGO;
 		break;
+	}
 	default:
 		/* depending on MBZ for sock/fifos */
 		nextfh = be32_to_cpu(ri.spec);

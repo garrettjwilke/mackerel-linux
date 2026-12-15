@@ -21,6 +21,7 @@
 #include <linux/kernel.h>
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
+#include <linux/sched/signal.h>
 #include <linux/mm.h>
 #include <linux/mman.h>
 #include <linux/errno.h>
@@ -32,11 +33,13 @@
 #include <linux/user.h>
 #include <linux/slab.h>
 #include <linux/binfmts.h>
+#include <linux/ramfs.h>
 #include <linux/personality.h>
 #include <linux/init.h>
 #include <linux/flat.h>
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
+#include <linux/pagemap.h>
 
 #include <asm/byteorder.h>
 #include <linux/unaligned.h>
@@ -300,7 +303,16 @@ out_free:
 
 /****************************************************************************/
 
-static unsigned long
+#ifdef CONFIG_NUGGET
+#define NUGGET_PRERELOC	0x4e675052	/* 'NgPR': lisa/prereloc.py */
+/* a pointer relocated ahead for code at code and data at data, as it was */
+static inline u32 nugget_unrel(u32 v, u32 code, u32 data, u32 tlen)
+{
+	return v - code < tlen ? v - code : v - data + tlen;
+}
+#endif
+
+static inline unsigned long
 calc_reloc(unsigned long r, struct lib_info *p)
 {
 	unsigned long addr;
@@ -379,6 +391,16 @@ static void old_reloc(unsigned long rl)
 
 /****************************************************************************/
 
+/*
+ * read_code() read less than it was asked to: the page cache stops reading
+ * for a fatal signal (an out-of-memory kill), leaving the rest zero -- a
+ * GOT without its end, where the walk below would go past the data.
+ */
+static long short_read(void)
+{
+	return fatal_signal_pending(current) ? -EINTR : -EIO;
+}
+
 static inline u32 __user *skip_got_header(u32 __user *rp)
 {
 	if (IS_ENABLED(CONFIG_RISCV)) {
@@ -410,6 +432,14 @@ static int load_flat_file(struct linux_binprm *bprm,
 	unsigned long textpos, datapos, realdatastart;
 	u32 text_len, data_len, bss_len, stack_len, full_data, flags;
 	unsigned long len, memp, memp_size, extra, rlim;
+	bool zeroed = false;	/* data block fresh from an anonymous mmap */
+#ifdef CONFIG_NUGGET
+	u32 pre_code = 0, pre_data = 0;
+	int pre = 0;		/* relocated ahead: 1, for elsewhere; 2, for here */
+#endif
+#ifdef CONFIG_LISA
+	bool consume = false;	/* (the code taken from a deleted copy) */
+#endif
 	__be32 __user *reloc;
 	u32 __user *rp;
 	int i, rev, relocs;
@@ -532,6 +562,19 @@ static int load_flat_file(struct linux_binprm *bprm,
 		 */
 		pr_debug("ROM mapping of file (we hope)\n");
 
+#ifdef CONFIG_LISA
+		/*
+		 * The Lisa: an app's copy on the RAM disk marked to be used up
+		 * (the desktop's, when memory is short) gives its code pages
+		 * to the program, as its own memory (fs/ramfs/file-nommu.c):
+		 * so its data first, while the file is whole, then its code,
+		 * then the rest of the file dropped.
+		 */
+		consume = ramfs_lisa_consumable(bprm->file);
+		textpos = 0;
+		if (!consume)
+#endif
+		{
 		textpos = vm_mmap(bprm->file, 0, text_len, PROT_READ|PROT_EXEC,
 				  MAP_PRIVATE, 0);
 		if (!textpos || IS_ERR_VALUE(textpos)) {
@@ -541,12 +584,14 @@ static int load_flat_file(struct linux_binprm *bprm,
 			pr_err("Unable to mmap process text, errno %d\n", ret);
 			goto err;
 		}
+		}
 
 		len = data_len + extra +
 			DATA_START_OFFSET_WORDS * sizeof(unsigned long);
 		len = PAGE_ALIGN(len);
 		realdatastart = vm_mmap(NULL, 0, len,
-			PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE, 0);
+			PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE |
+			(IS_ENABLED(CONFIG_NUGGET) ? MAP_UNINITIALIZED : 0), 0);
 
 		if (realdatastart == 0 || IS_ERR_VALUE(realdatastart)) {
 			ret = realdatastart;
@@ -554,7 +599,8 @@ static int load_flat_file(struct linux_binprm *bprm,
 				ret = -ENOMEM;
 			pr_err("Unable to allocate RAM for process data, "
 			       "errno %d\n", ret);
-			vm_munmap(textpos, text_len);
+			if (textpos)
+				vm_munmap(textpos, text_len);
 			goto err;
 		}
 		datapos = ALIGN(realdatastart +
@@ -575,18 +621,57 @@ static int load_flat_file(struct linux_binprm *bprm,
 			result = read_code(bprm->file, datapos, fpos,
 					full_data);
 		}
+		if (!IS_ERR_VALUE(result) && result != full_data)
+			result = short_read();
 		if (IS_ERR_VALUE(result)) {
 			ret = result;
 			pr_err("Unable to read data+bss, errno %d\n", ret);
-			vm_munmap(textpos, text_len);
+			if (textpos)
+				vm_munmap(textpos, text_len);
 			vm_munmap(realdatastart, len);
 			goto err;
 		}
+#if defined(CONFIG_NUGGET) && !defined(CONFIG_LISA)
+		/* (the file's cached pages dropped, its data copied now: as
+		 * mm/nommu.c's for its code) */
+		invalidate_mapping_pages(bprm->file->f_mapping, 0, -1);
+#endif
+#ifdef CONFIG_LISA
+		if (consume) {
+			textpos = vm_mmap(bprm->file, 0, text_len, PROT_READ|PROT_EXEC,
+					  MAP_PRIVATE, 0);
+			if (!textpos || IS_ERR_VALUE(textpos)) {
+				ret = textpos ? textpos : -ENOMEM;
+				textpos = 0;
+				pr_err("Unable to mmap process text, errno %d\n", ret);
+				vm_munmap(realdatastart, len);
+				goto err;
+			}
+			ramfs_lisa_drop(bprm->file);
+		}
+#endif
 
 		reloc = (__be32 __user *)
 			(datapos + (ntohl(hdr->reloc_start) - text_len));
 		memp = realdatastart;
 		memp_size = len;
+		/* anonymous memory comes zeroed (unless MAP_UNINITIALIZED) */
+		zeroed = true;
+#ifdef CONFIG_NUGGET
+		/*
+		 * Not cleared (MAP_UNINITIALIZED, in exec: mm/nommu.c): the
+		 * data was read over it, and the rest is cleared below; only
+		 * the words before the data here. BusyBox's 11 KB of data was
+		 * cleared and read, each exec.
+		 */
+		zeroed = false;
+		if (clear_user((void __user *)realdatastart, datapos - realdatastart)) {
+			ret = -EFAULT;
+			vm_munmap(textpos, text_len);
+			vm_munmap(realdatastart, len);
+			goto err;
+		}
+#endif
 	} else {
 
 		len = text_len + data_len + extra +
@@ -673,10 +758,15 @@ static int load_flat_file(struct linux_binprm *bprm,
 #endif /* CONFIG_BINFMT_ZFLAT */
 		{
 			result = read_code(bprm->file, textpos, 0, text_len);
-			if (!IS_ERR_VALUE(result))
+			if (!IS_ERR_VALUE(result) && result != text_len)
+				result = short_read();
+			if (!IS_ERR_VALUE(result)) {
 				result = read_code(bprm->file, datapos,
 						   ntohl(hdr->data_start),
 						   full_data);
+				if (!IS_ERR_VALUE(result) && result != full_data)
+					result = short_read();
+			}
 		}
 		if (IS_ERR_VALUE(result)) {
 			ret = result;
@@ -727,6 +817,22 @@ static int load_flat_file(struct linux_binprm *bprm,
 	libinfo->lib_list[0].entry = (0x00ffffff & ntohl(hdr->entry)) + textpos;
 	libinfo->lib_list[0].build_date = ntohl(hdr->build_date);
 
+#ifdef CONFIG_NUGGET
+	/*
+	 * Relocated ahead (lisa/prereloc.py, into the romfs: on the Lisa a
+	 * program's code and data land at the same addresses each exec):
+	 * nothing to do if they did here; if not, each pointer is first put
+	 * back as it was (nugget_unrel) and relocated as usual.
+	 */
+	if (hdr->filler[0] == cpu_to_be32(NUGGET_PRERELOC)) {
+		pre_data = ntohl((__force __be32)hdr->filler[1]);
+		pre_code = ntohl((__force __be32)hdr->filler[2]);
+		pre = pre_data == datapos && pre_code == start_code ? 2 : 1;
+		if (pre == 2)
+			goto relocated;
+	}
+#endif
+
 	/*
 	 * We just load the allocations into some temporary memory to
 	 * help simplify all this mumbo jumbo
@@ -739,7 +845,57 @@ static int load_flat_file(struct linux_binprm *bprm,
 	 * really an offset into the image which contains an offset into the
 	 * image.
 	 */
-	if (flags & FLAT_FLAG_GOTPIC) {
+	if ((flags & FLAT_FLAG_GOTPIC) && !IS_ENABLED(CONFIG_MMU) &&
+	    !IS_ENABLED(CONFIG_RISCV)) {
+		/*
+		 * The same as below, in one tight loop: without an MMU the
+		 * data is plain memory, and BusyBox's GOT has thousands of
+		 * entries (a call and two user accesses each cost more than
+		 * the rest of exec on a 68000).
+		 */
+		u32 *gp = (u32 *)datapos, *gend = (u32 *)(memp + memp_size);
+		u32 tlen = libinfo->lib_list[0].text_len;
+		u32 limit = libinfo->lib_list[0].start_brk -
+			    libinfo->lib_list[0].start_data + tlen;
+		u32 scode = libinfo->lib_list[0].start_code;
+		u32 sdata = libinfo->lib_list[0].start_data - tlen;
+
+		for (; gp < gend && *gp != 0xffffffff; gp++) {
+			u32 r = *gp;
+
+			if (!r)
+				continue;
+#ifdef CONFIG_NUGGET
+			if (pre)
+				r = nugget_unrel(r, pre_code, pre_data, tlen);
+#endif
+			if (r > limit) {
+#ifdef CONFIG_LISA
+				/* (the Lisa's MMU windows: what's in RAM there) */
+				struct vm_area_struct *v = find_vma(current->mm, (unsigned long)gp);
+
+				if (v && v->vm_region) {
+					u32 *ph = (u32 *)(v->vm_region->vm_start +
+						((unsigned long)gp - v->vm_start));
+
+					pr_err("binfmt_flat: GOT at %px (data %lx, of %lx-%lx in RAM at %lx): %08x %08x %08x, in RAM %08x %08x %08x\n",
+					       gp, datapos, v->vm_start, v->vm_end,
+					       v->vm_region->vm_start, gp[-1], gp[0], gp[1],
+					       ph[-1], ph[0], ph[1]);
+				}
+#endif
+				calc_reloc(r, libinfo);		/* reports, kills */
+				ret = -ENOEXEC;
+				goto err;
+			}
+			*gp = r < tlen ? r + scode : r + sdata;
+		}
+		if (gp >= gend) {	/* (no end in the data: not a whole file) */
+			pr_err("binfmt_flat: the GOT has no end\n");
+			ret = -ENOEXEC;
+			goto err;
+		}
+	} else if (flags & FLAT_FLAG_GOTPIC) {
 		rp = skip_got_header((u32 __user *) datapos);
 		for (; ; rp++) {
 			u32 addr, rp_val;
@@ -747,6 +903,10 @@ static int load_flat_file(struct linux_binprm *bprm,
 				return -EFAULT;
 			if (rp_val == 0xffffffff)
 				break;
+#ifdef CONFIG_NUGGET
+			if (pre && rp_val)
+				rp_val = nugget_unrel(rp_val, pre_code, pre_data, text_len);
+#endif
 			if (rp_val) {
 				addr = calc_reloc(rp_val, libinfo);
 				if (addr == RELOC_FAILED) {
@@ -771,6 +931,14 @@ static int load_flat_file(struct linux_binprm *bprm,
 	 * __start to address 4 so that is okay).
 	 */
 	if (rev > OLD_FLAT_VERSION) {
+		/*
+		 * (without an MMU, the table checked once and read in place:
+		 * a get_user each was a walk of the Lisa's windows, a tenth of
+		 * BusyBox's start)
+		 */
+		if (!IS_ENABLED(CONFIG_MMU) && relocs &&
+		    !access_ok(reloc, relocs * sizeof(__be32)))
+			return -EFAULT;
 		for (i = 0; i < relocs; i++) {
 			u32 addr, relval;
 			__be32 tmp;
@@ -780,7 +948,9 @@ static int load_flat_file(struct linux_binprm *bprm,
 			 * relocated (of course, the address has to be
 			 * relocated first).
 			 */
-			if (get_user(tmp, reloc + i))
+			if (!IS_ENABLED(CONFIG_MMU))
+				tmp = get_unaligned((__force __be32 *)(reloc + i));
+			else if (get_user(tmp, reloc + i))
 				return -EFAULT;
 			relval = ntohl(tmp);
 			addr = flat_get_relocate_addr(relval);
@@ -794,6 +964,10 @@ static int load_flat_file(struct linux_binprm *bprm,
 			ret = flat_get_addr_from_rp(rp, relval, flags, &addr);
 			if (unlikely(ret))
 				goto err;
+#ifdef CONFIG_NUGGET
+			if (pre && addr)
+				addr = nugget_unrel(addr, pre_code, pre_data, text_len);
+#endif
 
 			if (addr != 0) {
 				/*
@@ -830,10 +1004,18 @@ static int load_flat_file(struct linux_binprm *bprm,
 #endif /* CONFIG_BINFMT_FLAT_OLD */
 	}
 
+#ifdef CONFIG_NUGGET
+relocated:
+#endif
 	flush_icache_user_range(start_code, end_code);
 
 	/* zero the BSS,  BRK and stack areas */
-	if (clear_user((void __user *)(datapos + data_len), bss_len +
+	if (zeroed) {
+		/* only where the relocations were read, past the data */
+		if (clear_user((void __user *)(datapos + data_len),
+			       full_data - data_len))
+			return -EFAULT;
+	} else if (clear_user((void __user *)(datapos + data_len), bss_len +
 		       (memp + memp_size - stack_len -		/* end brk */
 		       libinfo->lib_list[0].start_brk) +	/* start brk */
 		       stack_len))

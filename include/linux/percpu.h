@@ -22,7 +22,11 @@
 #endif
 
 /* minimum unit size, also is the maximum supported allocation size */
+#ifdef CONFIG_NUGGET
+#define PCPU_MIN_UNIT_SIZE		PFN_ALIGN(8 << 10)	/* (tiny machines) */
+#else
 #define PCPU_MIN_UNIT_SIZE		PFN_ALIGN(32 << 10)
+#endif
 
 /* minimum allocation size and shift in bytes */
 #define PCPU_MIN_ALLOC_SHIFT		2
@@ -54,7 +58,11 @@
  * for this.  Keep PERCPU_DYNAMIC_RESERVE equal to or larger than
  * PERCPU_DYNAMIC_EARLY_SIZE.
  */
+#ifdef CONFIG_NUGGET
+#define PERCPU_DYNAMIC_EARLY_SIZE	(6 << 10)	/* within its 8 KB unit */
+#else
 #define PERCPU_DYNAMIC_EARLY_SIZE	(20 << PERCPU_DYNAMIC_SIZE_SHIFT)
+#endif
 
 /*
  * PERCPU_DYNAMIC_RESERVE indicates the amount of free area to piggy

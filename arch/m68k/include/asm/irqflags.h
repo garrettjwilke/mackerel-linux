@@ -24,6 +24,19 @@ static inline void arch_local_irq_disable(void)
 		: /* no outputs */
 		:
 		: "cc", "%d0", "memory");
+#elif defined(CONFIG_MACPLUS)
+	/*
+	 * Mac Plus: "disabled" is IPL 1, which masks the VIA but not the SCC
+	 * (level 2). The SCC handler behaves like an FIQ: it only touches the
+	 * chip and its own buffers, so it may run inside any critical section.
+	 * A 68000 spends milliseconds with interrupts off in the scheduler,
+	 * longer than the SCC's 3-byte receive FIFO lasts at 9600 baud.
+	 * ori never lowers the level, so this is safe at any IPL.
+	 */
+	asm volatile ("oriw  #0x0100,%%sr" : : : "memory");
+#elif defined(CONFIG_LISA)
+	/* Lisa: the same, with the SCC on level 6 (asm/lisa.h) */
+	asm volatile ("oriw  #0x0500,%%sr" : : : "memory");
 #else
 	asm volatile ("oriw  #0x0700,%%sr" : : : "memory");
 #endif

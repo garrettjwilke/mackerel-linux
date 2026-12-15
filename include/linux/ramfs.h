@@ -17,6 +17,10 @@ ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize)
 }
 #else
 extern int ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize);
+#ifdef CONFIG_LISA
+extern bool ramfs_lisa_consumable(struct file *file);
+extern void ramfs_lisa_drop(struct file *file);
+#endif
 #endif
 
 extern const struct fs_parameter_spec ramfs_fs_parameters[];

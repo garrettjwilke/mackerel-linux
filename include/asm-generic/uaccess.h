@@ -10,6 +10,30 @@
 #include <linux/string.h>
 #include <asm-generic/access_ok.h>
 
+/*
+ * The Lisa (arch/m68k/68000/lisa/mmu.c): access_ok lets a program's
+ * pointers reach its windows and the romfs (its code and constants); only
+ * its windows, from lisa_user_wbase up, are for writing.
+ */
+#ifdef CONFIG_LISA
+extern unsigned long lisa_user_wbase;
+#define __user_writable(p)	((unsigned long)(p) >= lisa_user_wbase)
+/*
+ * And the process's memory there: swapped out while it slept in a system
+ * call (arch/m68k/68000/lisa/swap.c), it's back before the copy, or the
+ * copy fails (where it can't wait). access_ok() brings it back too, but
+ * not everything copies right after one: select() checks the fd sets,
+ * sleeps, then writes them with __copy_to_user. A swapped process's tasks
+ * have TIF_NOTIFY_RESUME, so the usual case costs a test.
+ */
+#include <linux/thread_info.h>
+bool lisa_user_back(void);
+#define __user_present()	(!test_thread_flag(TIF_NOTIFY_RESUME) || lisa_user_back())
+#else
+#define __user_writable(p)	1
+#define __user_present()	1
+#endif
+
 #ifdef CONFIG_UACCESS_MEMCPY
 #include <linux/unaligned.h>
 
@@ -18,6 +42,8 @@ __get_user_fn(size_t size, const void __user *from, void *to)
 {
 	BUILD_BUG_ON(!__builtin_constant_p(size));
 
+	if (!__user_present())
+		return -EFAULT;
 	switch (size) {
 	case 1:
 		*(u8 *)to = *((u8 __force *)from);
@@ -44,6 +70,8 @@ __put_user_fn(size_t size, void __user *to, void *from)
 {
 	BUILD_BUG_ON(!__builtin_constant_p(size));
 
+	if (!__user_writable(to) || !__user_present())
+		return -EFAULT;
 	switch (size) {
 	case 1:
 		*(u8 __force *)to = *(u8 *)from;
@@ -81,6 +109,8 @@ do {									\
 static inline __must_check unsigned long
 raw_copy_from_user(void *to, const void __user * from, unsigned long n)
 {
+	if (!__user_present())
+		return n;
 	memcpy(to, (const void __force *)from, n);
 	return 0;
 }
@@ -88,6 +118,8 @@ raw_copy_from_user(void *to, const void __user * from, unsigned long n)
 static inline __must_check unsigned long
 raw_copy_to_user(void __user *to, const void *from, unsigned long n)
 {
+	if (!__user_writable(to) || !__user_present())
+		return n;
 	memcpy((void __force *)to, from, n);
 	return 0;
 }
@@ -210,6 +242,8 @@ extern int __get_user_bad(void) __attribute__((noreturn));
 static inline __must_check unsigned long
 __clear_user(void __user *to, unsigned long n)
 {
+	if (!__user_writable(to))
+		return n;
 	memset((void __force *)to, 0, n);
 	return 0;
 }

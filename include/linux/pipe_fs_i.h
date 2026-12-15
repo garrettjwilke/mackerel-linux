@@ -14,8 +14,19 @@
 #define PIPE_BUF_FLAG_LOSS	0x40	/* Message loss happened after this buffer */
 #endif
 
+#ifdef CONFIG_NUGGET
+/*
+ * The Mac Plus (4 MB): pipes carry the desktop's requests, two to each
+ * program, and an idle pipe holding pages it isn't using costs memory the
+ * machine hasn't got. No pool: a page is taken as data arrives and given
+ * back once it's read (to the one spare all pipes share: fs/pipe.c).
+ */
+#define PIPE_PREALLOC_MAX	1
+#define PIPE_PREALLOC_KEEP	0
+#else
 #define PIPE_PREALLOC_MAX	8	/* max pages in prealloc pool */
 #define PIPE_PREALLOC_KEEP	2	/* keep at least this many after trim */
+#endif
 
 /**
  *	struct pipe_buffer - a linux kernel pipe buffer

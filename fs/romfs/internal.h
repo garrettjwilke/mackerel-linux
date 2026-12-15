@@ -37,6 +37,8 @@ extern const struct file_operations romfs_ro_fops;
  */
 extern int romfs_dev_read(struct super_block *sb, unsigned long pos,
 			  void *buf, size_t buflen);
+extern const char *romfs_dev_direct(struct super_block *sb, unsigned long pos,
+				    size_t len);
 extern ssize_t romfs_dev_strnlen(struct super_block *sb,
 				 unsigned long pos, size_t maxlen);
 extern int romfs_dev_strcmp(struct super_block *sb, unsigned long pos,

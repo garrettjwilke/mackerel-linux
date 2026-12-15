@@ -843,8 +843,15 @@ static void timekeeping_update_from_shadow(struct tk_data *tkd, unsigned int act
 		update_vsyscall(tk);
 		update_pvclock_gtod(tk, action & TK_CLOCK_WAS_SET);
 
-		update_fast_timekeeper(&tk->tkr_mono, &tk_fast_mono);
-		update_fast_timekeeper(&tk->tkr_raw,  &tk_fast_raw);
+		/*
+		 * (Mac Plus: nothing built reads these -- ktime_get_*_fast_ns
+		 * are dropped as unused -- and the four copies a tick were a
+		 * tenth of it. Something that reads them would need this back.)
+		 */
+		if (!IS_ENABLED(CONFIG_NUGGET)) {
+			update_fast_timekeeper(&tk->tkr_mono, &tk_fast_mono);
+			update_fast_timekeeper(&tk->tkr_raw,  &tk_fast_raw);
+		}
 	} else if (tk_is_aux(tk)) {
 		vdso_time_update_aux(tk);
 	}

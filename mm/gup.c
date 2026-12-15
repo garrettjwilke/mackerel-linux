@@ -2036,8 +2036,12 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
 		    !(vm_flags & vma->vm_flags))
 			break;
 
+#ifdef CONFIG_LISA
+		if (vma->vm_region && vma->vm_region->lisa_slot)
+			break;		/* on the ProFile */
+#endif
 		if (pages) {
-			pages[i] = virt_to_page((void *)start);
+			pages[i] = virt_to_page((void *)nommu_vma_phys(vma, start));
 			if (!pages[i])
 				break;
 			ret = try_grab_folio(page_folio(pages[i]), 1, foll_flags);

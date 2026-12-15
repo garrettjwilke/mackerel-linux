@@ -56,7 +56,15 @@
  */
 #define WAKEUP_CHARS 256
 
+#ifdef CONFIG_NUGGET
+/*
+ * Mac Plus: 1 KB lines are plenty, and they keep each open tty's buffers
+ * (struct n_tty_data, about 3 KB instead of 8.6 KB) in 4 KB, not 16 KB.
+ */
+#define N_TTY_BUF_SIZE 1024
+#else
 #define N_TTY_BUF_SIZE 4096
+#endif
 
 /*
  * This defines the low- and high-watermarks for throttling and

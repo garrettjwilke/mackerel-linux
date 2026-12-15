@@ -1655,6 +1655,14 @@ config FB_SH7760
 	  and 8, 15 or 16 bpp color; 90 degrees clockwise display rotation for
 	  panels <= 320 pixel horizontal resolution.
 
+config FB_MACPLUS
+	bool "Macintosh Plus (or Lisa) built-in screen"
+	depends on FB=y && (MACPLUS || LISA)
+	select FB_SYSMEM_HELPERS
+	select FB_PROVIDE_GET_FB_UNMAPPED_AREA
+	help
+	  The 512x342 monochrome screen of the Apple Macintosh Plus.
+
 config FB_VIRTUAL
 	tristate "Virtual Frame Buffer support (ONLY FOR TESTING!)"
 	depends on FB

@@ -1887,6 +1887,18 @@ static bool fbcon_scroll(struct vc_data *vc, unsigned int t, unsigned int b,
 			count = vc->vc_rows;
 		switch (fb_scrollmode(p)) {
 		case SCROLL_MOVE:
+			/*
+			 * A screen in ordinary RAM (the Mac Plus's): one block
+			 * move, as SCROLL_PAN_MOVE does, not the text compared
+			 * a character at a time and moved in runs. The VT
+			 * moves its own copy of the text (false).
+			 */
+			if (info->flags & FBINFO_READS_FAST) {
+				fbcon_bmove(vc, t + count, 0, t, 0,
+					    b - t - count, vc->vc_cols);
+				__fbcon_clear(vc, b - count, 0, count, vc->vc_cols);
+				break;
+			}
 			fbcon_redraw_blit(vc, info, p, t, b - t - count,
 				     count);
 			__fbcon_clear(vc, b - count, 0, count, vc->vc_cols);
@@ -1975,6 +1987,12 @@ static bool fbcon_scroll(struct vc_data *vc, unsigned int t, unsigned int b,
 			count = vc->vc_rows;
 		switch (fb_scrollmode(p)) {
 		case SCROLL_MOVE:
+			if (info->flags & FBINFO_READS_FAST) {	/* (as above) */
+				fbcon_bmove(vc, t, 0, t + count, 0,
+					    b - t - count, vc->vc_cols);
+				__fbcon_clear(vc, t, 0, count, vc->vc_cols);
+				break;
+			}
 			fbcon_redraw_blit(vc, info, p, b - 1, b - t - count,
 				     -count);
 			__fbcon_clear(vc, t, 0, count, vc->vc_cols);

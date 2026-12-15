@@ -28,7 +28,13 @@
 #include <linux/export.h>
 #include <linux/workqueue.h>
 
+#ifdef CONFIG_NUGGET
+/* Mac Plus: tables start at 4 buckets and grow -- netlink's 32 (one a
+ * protocol, nearly all unused) were 17 KB of the ~1 MB at 64 */
+#define HASH_DEFAULT_SIZE	4UL
+#else
 #define HASH_DEFAULT_SIZE	64UL
+#endif
 #define HASH_MIN_SIZE		4U
 
 union nested_table {

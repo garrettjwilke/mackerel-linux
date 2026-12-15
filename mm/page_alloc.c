@@ -678,6 +678,10 @@ static inline int pindex_to_order(unsigned int pindex)
 
 static inline bool pcp_allowed_order(unsigned int order)
 {
+#ifdef CONFIG_LISA
+	return false;	/* (each page straight back, to join its neighbors, and
+			 * each taken lowest first: __rmqueue_smallest) */
+#endif
 	if (order <= PAGE_ALLOC_COSTLY_ORDER)
 		return true;
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
@@ -1925,6 +1929,35 @@ struct page *__rmqueue_smallest(struct zone *zone, unsigned int order,
 	struct free_area *area;
 	struct page *page;
 
+#ifdef CONFIG_NUGGET_LOW_KERNEL
+	/*
+	 * The Lisa: the lowest free block big enough, of any order (and any of
+	 * the ordinary types: with ~550 KB, mobility isn't grouped), so the
+	 * kernel's memory -- slab, stacks, the page cache, none of it movable
+	 * -- gathers at the bottom, and programs' (alloc_pages_run: from the
+	 * top), which compaction and swap can move, stays in one piece above
+	 * it. Scattered among programs, single slab pages left no run long
+	 * enough for a program's copy with 170 KB free. The lists are short.
+	 */
+	{
+		struct page *low = NULL;
+		unsigned int low_order = 0;
+		int mt, low_mt = migratetype;
+
+		for (current_order = order; current_order < NR_PAGE_ORDERS; ++current_order)
+			for (mt = 0; mt < MIGRATE_PCPTYPES; mt++)
+				list_for_each_entry(page, &zone->free_area[current_order].free_list[mt],
+						    buddy_list)
+					if (!low || page < low) {
+						low = page;
+						low_order = current_order;
+						low_mt = mt;
+					}
+		if (low)
+			page_del_and_expand(zone, low, order, low_order, low_mt);
+		return low;
+	}
+#endif
 	/* Find a page of the appropriate size in the preferred list */
 	for (current_order = order; current_order < NR_PAGE_ORDERS; ++current_order) {
 		area = &(zone->free_area[current_order]);
@@ -3196,6 +3229,270 @@ int __isolate_free_page(struct page *page, unsigned int order)
 
 	return 1UL << order;
 }
+
+#ifdef CONFIG_NUGGET
+/*
+ * nr pages in a row, anywhere -- not the aligned power of two
+ * alloc_pages_exact needs, so free blocks side by side that the buddy
+ * allocator can't join (neighbors of different parents) still make room.
+ * The Lisa's windows (arch/m68k/68000/lisa/mmu.c) start anywhere, and so
+ * does a nommu program's memory on the Plus. Of the runs of free blocks
+ * long enough, the shortest (to leave the long ones). NULL if none.
+ *
+ * Each block taken keeps its order in page->private until it's split.
+ */
+void *alloc_pages_run(unsigned long nr)
+{
+	unsigned long flags, pfn, end, s = 0, len = 0, best = 0, best_len = ULONG_MAX;
+	unsigned long last_end = 0, best_s = 0;
+	struct zone *zone = NULL, *z;
+
+	if (!nr)
+		return NULL;
+	for_each_populated_zone(z) {
+		zone = z;
+		break;
+	}
+	if (!zone)
+		return NULL;
+	drain_local_pages(zone);	/* (pages freed lately aren't PageBuddy yet) */
+	spin_lock_irqsave(&zone->lock, flags);
+	end = zone_end_pfn(zone);
+	for (pfn = zone->zone_start_pfn; pfn <= end; ) {
+		struct page *page = pfn < end ? pfn_to_page(pfn) : NULL;
+
+		if (page && PageBuddy(page)) {
+			if (!len)
+				s = pfn;
+			len += 1UL << buddy_order(page);
+			pfn += 1UL << buddy_order(page);
+			continue;
+		}
+#ifdef CONFIG_NUGGET_LOW_KERNEL
+		/* (the Lisa: the highest run, its top nr pages -- programs'
+		 * memory from the top, the kernel's from the bottom, where
+		 * __rmqueue_smallest takes the lowest) */
+		if (len >= nr) {
+			best = s + len - nr;
+			best_s = s;
+			best_len = len;
+		}
+#else
+		if (len >= nr && len < best_len) {
+			best = best_s = s;
+			best_len = len;
+		}
+#endif
+		len = 0;
+		pfn++;
+	}
+	/* the watermark as for nr pages (__isolate_free_page would check each
+	 * whole block, though only part of the last may be wanted) */
+	if (best_len == ULONG_MAX ||
+	    !zone_watermark_ok(zone, 0, zone->_watermark[WMARK_MIN] + nr, 0, ALLOC_CMA))
+		goto none;
+	/* (from the run's start: the block holding best may start below it) */
+	for (pfn = s = best_s; pfn < best + nr; ) {
+		struct page *page = pfn_to_page(pfn);
+		unsigned int order = buddy_order(page);
+
+		if (pfn + (1UL << order) <= best) {
+			pfn += 1UL << order;
+			s = pfn;
+			continue;
+		}
+		del_page_from_free_list(page, zone, order, get_pageblock_migratetype(page));
+		set_page_private(page, order);
+		pfn += 1UL << order;
+	}
+	last_end = pfn;
+	spin_unlock_irqrestore(&zone->lock, flags);
+
+	for (pfn = s; pfn < last_end; ) {
+		struct page *page = pfn_to_page(pfn);
+		unsigned int order = page_private(page);
+
+		set_page_private(page, 0);
+		post_alloc_hook(page, order, GFP_KERNEL, ALLOC_DEFAULT);
+		set_page_refcounted(page);
+		if (order)
+			split_page(page, order);
+		pfn += 1UL << order;
+	}
+	/* the first block's pages below best, the last's past nr, back */
+	for (pfn = s; pfn < best; pfn++)
+		__free_page(pfn_to_page(pfn));
+	for (pfn = best + nr; pfn < last_end; pfn++)
+		__free_page(pfn_to_page(pfn));
+	return page_address(pfn_to_page(best));
+
+none:
+	spin_unlock_irqrestore(&zone->lock, flags);
+	return NULL;
+}
+
+/*
+ * The longest run of free pages (as alloc_pages_run would find one), for
+ * /proc/meminfo's FreeRun: the biggest program, or copy on the RAM disk,
+ * that can start now (the desktop's room check, NugMon).
+ */
+unsigned long nugget_free_run(void)
+{
+	unsigned long flags, pfn, end, len = 0, best = 0;
+	struct zone *zone = NULL, *z;
+
+	for_each_populated_zone(z) {
+		zone = z;
+		break;
+	}
+	if (!zone)
+		return 0;
+	spin_lock_irqsave(&zone->lock, flags);
+	end = zone_end_pfn(zone);
+	for (pfn = zone->zone_start_pfn; pfn < end; ) {
+		struct page *page = pfn_to_page(pfn);
+
+		if (PageBuddy(page)) {
+			len += 1UL << buddy_order(page);
+			pfn += 1UL << buddy_order(page);
+			if (len > best)
+				best = len;
+			continue;
+		}
+		len = 0;
+		pfn++;
+	}
+	spin_unlock_irqrestore(&zone->lock, flags);
+	return best;
+}
+
+#ifdef CONFIG_LISA
+/*
+ * For the Lisa's compaction (arch/m68k/68000/lisa/swap.c), which moves
+ * processes' memory to make a run of free pages. The pages it works on are
+ * the first zone's, map[] one byte each from *start (the count returned).
+ *
+ * lisa_free_map: map[i] = mark for each page that's free now.
+ * lisa_take_free: every free page of [first, first + n) out of the
+ * allocator, as alloc_pages_run gives them (each its own, refcounted),
+ * map[] = mark for each; the free blocks that reach outside the range give
+ * those pages back. The watermark as for the pages taken: false (none
+ * taken) if it says no.
+ */
+static struct zone *lisa_zone(void)
+{
+	struct zone *z;
+
+	for_each_populated_zone(z)
+		return z;
+	return NULL;
+}
+
+unsigned long lisa_pages(unsigned long *start)
+{
+	struct zone *zone = lisa_zone();
+
+	if (!zone)
+		return 0;
+	*start = zone->zone_start_pfn;
+	return zone_end_pfn(zone) - zone->zone_start_pfn;
+}
+
+/* n pages could be taken, as far as the watermark goes */
+bool lisa_room_for(unsigned long n)
+{
+	struct zone *zone = lisa_zone();
+
+	return zone && zone_watermark_ok(zone, 0, zone->_watermark[WMARK_MIN] + n, 0, ALLOC_CMA);
+}
+
+void lisa_free_map(u8 *map, u8 mark)
+{
+	struct zone *zone = lisa_zone();
+	unsigned long flags, pfn, end, i;
+
+	drain_local_pages(zone);
+	spin_lock_irqsave(&zone->lock, flags);
+	end = zone_end_pfn(zone);
+	for (pfn = zone->zone_start_pfn; pfn < end; ) {
+		struct page *page = pfn_to_page(pfn);
+
+		if (!PageBuddy(page)) {
+			pfn++;
+			continue;
+		}
+		for (i = 0; i < (1UL << buddy_order(page)) && pfn < end; i++)
+			map[pfn++ - zone->zone_start_pfn] = mark;
+	}
+	spin_unlock_irqrestore(&zone->lock, flags);
+}
+
+bool lisa_take_free(unsigned long first, unsigned long n, u8 *map, u8 mark)
+{
+	struct zone *zone = lisa_zone();
+	unsigned long flags, pfn, end, want = 0, start = zone->zone_start_pfn;
+	struct page *page, *next;
+	LIST_HEAD(taken);
+	int pass;
+
+	drain_local_pages(zone);
+	spin_lock_irqsave(&zone->lock, flags);
+	end = min(zone_end_pfn(zone), first + n);
+	/* (from the zone's start: only so are the free blocks' heads found) */
+	for (pass = 0; pass < 2; pass++) {
+		for (pfn = start; pfn < end; ) {
+			unsigned int order;
+			unsigned long bend;
+
+			page = pfn_to_page(pfn);
+			if (!PageBuddy(page)) {
+				pfn++;
+				continue;
+			}
+			order = buddy_order(page);
+			bend = pfn + (1UL << order);
+			if (bend > first) {
+				if (!pass) {
+					want += min(bend, end) - max(pfn, first);
+				} else {
+					del_page_from_free_list(page, zone, order,
+						get_pageblock_migratetype(page));
+					set_page_private(page, order);
+					list_add_tail(&page->lru, &taken);
+				}
+			}
+			pfn = bend;
+		}
+		if (!pass && !zone_watermark_ok(zone, 0, zone->_watermark[WMARK_MIN] + want,
+						0, ALLOC_CMA)) {
+			spin_unlock_irqrestore(&zone->lock, flags);
+			return false;
+		}
+	}
+	spin_unlock_irqrestore(&zone->lock, flags);
+
+	list_for_each_entry_safe(page, next, &taken, lru) {
+		unsigned int order = page_private(page);
+		unsigned long i;
+
+		list_del(&page->lru);
+		set_page_private(page, 0);
+		post_alloc_hook(page, order, GFP_KERNEL, ALLOC_DEFAULT);
+		set_page_refcounted(page);
+		if (order)
+			split_page(page, order);
+		pfn = page_to_pfn(page);
+		for (i = 0; i < (1UL << order); i++, pfn++)
+			if (pfn >= first && pfn < first + n)
+				map[pfn - start] = mark;
+			else
+				__free_page(pfn_to_page(pfn));
+	}
+	return true;
+}
+#endif
+#endif
+
 
 /**
  * __putback_isolated_page - Return a now-isolated page back where we got it
@@ -5090,6 +5387,12 @@ retry:
 	    check_retry_zonelist(zonelist_iter_cookie))
 		goto restart;
 
+#ifdef CONFIG_LISA
+	/* (the Lisa: a sleeping process out to the ProFile first, as for a
+	 * program's memory: arch/m68k/68000/lisa/swap.c) */
+	if (lisa_swap_for_kernel(gfp_mask))
+		goto retry;
+#endif
 	/* Reclaim has failed us, start killing things */
 	page = __alloc_pages_may_oom(gfp_mask, order, ac, &did_some_progress);
 	if (page)
@@ -6828,6 +7131,24 @@ void calculate_min_free_kbytes(void)
 	lowmem_kbytes = nr_free_buffer_pages() * (PAGE_SIZE >> 10);
 	new_min_free_kbytes = int_sqrt(lowmem_kbytes * 16);
 
+#ifdef CONFIG_NUGGET
+	/*
+	 * Mac Plus: about 1.3 MB to share. The usual floor of 128 KB kept a
+	 * tenth of it in reserve and had kswapd reclaiming (to no end, with
+	 * no swap) whenever less than ~200 KB was free.
+	 */
+#ifdef CONFIG_LISA
+	/*
+	 * The Lisa: ~550 KB to share. 48 KB kept back was a tenth of it, and
+	 * a program asking for its memory (alloc_pages_run checks the
+	 * minimum) failed with that much free.
+	 */
+	min_free_kbytes = 16;
+#else
+	min_free_kbytes = 48;
+#endif
+	return;
+#endif
 	if (new_min_free_kbytes > user_min_free_kbytes)
 		min_free_kbytes = clamp(new_min_free_kbytes, 128, 262144);
 	else

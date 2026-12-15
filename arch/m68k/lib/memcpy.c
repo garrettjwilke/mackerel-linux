@@ -43,7 +43,17 @@ void *memcpy(void *to, const void *from, size_t n)
 	if (temp) {
 		long *lto = to;
 		const long *lfrom = from;
-#if defined(CONFIG_M68000) || defined(CONFIG_COLDFIRE)
+#if defined(CONFIG_M68000)
+		/* unrolled: the loop costs about as much as each move */
+		for (; temp >= 8; temp -= 8) {
+			*lto++ = *lfrom++; *lto++ = *lfrom++;
+			*lto++ = *lfrom++; *lto++ = *lfrom++;
+			*lto++ = *lfrom++; *lto++ = *lfrom++;
+			*lto++ = *lfrom++; *lto++ = *lfrom++;
+		}
+		for (; temp; temp--)
+			*lto++ = *lfrom++;
+#elif defined(CONFIG_COLDFIRE)
 		for (; temp; temp--)
 			*lto++ = *lfrom++;
 #else

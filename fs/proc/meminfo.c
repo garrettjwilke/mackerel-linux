@@ -85,6 +85,10 @@ static int meminfo_proc_show(struct seq_file *m, void *v)
 	show_val_kb(m, "MmapCopy:       ",
 		    (unsigned long)atomic_long_read(&mmap_pages_allocated));
 #endif
+#ifdef CONFIG_NUGGET
+	/* (the longest run of free pages: the biggest program that can start) */
+	show_val_kb(m, "FreeRun:        ", nugget_free_run());
+#endif
 
 	show_val_kb(m, "SwapTotal:      ", i.totalswap);
 	show_val_kb(m, "SwapFree:       ", i.freeswap);

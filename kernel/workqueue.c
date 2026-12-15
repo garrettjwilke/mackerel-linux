@@ -110,7 +110,11 @@ enum wq_internal_consts {
 	BUSY_WORKER_HASH_ORDER	= 6,		/* 64 pointers */
 
 	MAX_IDLE_WORKERS_RATIO	= 4,		/* 1/4 of busy can be idle */
+#ifdef CONFIG_NUGGET
+	IDLE_WORKER_TIMEOUT	= 30 * HZ,	/* (Mac Plus: their memory back sooner) */
+#else
 	IDLE_WORKER_TIMEOUT	= 300 * HZ,	/* keep idle ones for 5 mins */
+#endif
 
 	MAYDAY_INITIAL_TIMEOUT  = HZ / 100 >= 2 ? HZ / 100 : 2,
 						/* call for help after 10ms
@@ -979,7 +983,12 @@ static bool too_many_workers(struct worker_pool *pool)
 	int nr_idle = pool->nr_idle + managing; /* manager is considered idle */
 	int nr_busy = pool->nr_workers - nr_idle;
 
+#ifdef CONFIG_NUGGET
+	/* Mac Plus: an idle worker is a thread, ~11 KB of ~1 MB: keep one */
+	return nr_idle > 1 && (nr_idle - 1) * MAX_IDLE_WORKERS_RATIO >= nr_busy;
+#else
 	return nr_idle > 2 && (nr_idle - 2) * MAX_IDLE_WORKERS_RATIO >= nr_busy;
+#endif
 }
 
 /**
@@ -5791,6 +5800,15 @@ static int init_rescuer(struct workqueue_struct *wq)
 
 	if (!(wq->flags & WQ_MEM_RECLAIM))
 		return 0;
+#ifdef CONFIG_NUGGET
+	/*
+	 * Mac Plus: no rescuers. Each is a thread (an 8 KB stack and more) of
+	 * the 1 MB or so programs get, idle for good: nothing is written back
+	 * here (no block devices, no swap), so reclaim never waits on work.
+	 * Such workqueues go as those without WQ_MEM_RECLAIM do.
+	 */
+	return 0;
+#endif
 
 	rescuer = alloc_worker(NUMA_NO_NODE);
 	if (!rescuer) {
@@ -5902,6 +5920,13 @@ static struct workqueue_struct *__alloc_workqueue(const char *fmt,
 		if (WARN_ON_ONCE(max_active))
 			return NULL;
 	}
+
+#ifdef CONFIG_NUGGET
+	/* Mac Plus: one CPU, no latency to win: high priority work goes to
+	 * the normal pool, and the high priority pool needs no thread */
+	if (!(flags & WQ_BH))
+		flags &= ~WQ_HIGHPRI;
+#endif
 
 	/* see the comment above the definition of WQ_POWER_EFFICIENT */
 	if ((flags & WQ_POWER_EFFICIENT) && wq_power_efficient)
@@ -8344,6 +8369,10 @@ void __init workqueue_init(void)
 	for_each_online_cpu(cpu) {
 		for_each_cpu_worker_pool(pool, cpu) {
 			pool->flags &= ~POOL_DISASSOCIATED;
+#ifdef CONFIG_NUGGET
+			if (pool->attrs->nice < 0)	/* unused: see __alloc_workqueue */
+				continue;
+#endif
 			BUG_ON(!create_worker(pool));
 		}
 	}

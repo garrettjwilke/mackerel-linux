@@ -194,7 +194,7 @@ bool slab_args_unmergeable(struct kmem_cache_args *args, slab_flags_t flags)
 static struct kmem_cache *find_mergeable(unsigned int size, slab_flags_t flags,
 		const char *name, struct kmem_cache_args *args)
 {
-	struct kmem_cache *s;
+	struct kmem_cache *s, *best = NULL;
 	unsigned int align;
 
 	flags = kmem_cache_flags(flags, name);
@@ -221,12 +221,25 @@ static struct kmem_cache *find_mergeable(unsigned int size, slab_flags_t flags,
 		if ((s->size & ~(align - 1)) != s->size)
 			continue;
 
+#ifdef CONFIG_NUGGET
+		/*
+		 * A tiny machine: rather than a cache of its own (a page at
+		 * least, mostly empty with few objects), share the closest
+		 * one that wastes at most half an object (or 64 bytes).
+		 */
+		if (s->size - size > max(size / 2, 64U))
+			continue;
+		if (!best || s->size < best->size)
+			best = s;
+		continue;
+#else
 		if (s->size - size >= sizeof(void *))
 			continue;
 
 		return s;
+#endif
 	}
-	return NULL;
+	return best;
 }
 
 static struct kmem_cache *create_cache(const char *name,

@@ -20,10 +20,10 @@ config M68K
 	select GENERIC_CPU_DEVICES
 	select GENERIC_IOMAP if HAS_IOPORT && MMU && !COLDFIRE
 	select GENERIC_IRQ_SHOW
-	select GENERIC_LIB_ASHLDI3
-	select GENERIC_LIB_ASHRDI3
-	select GENERIC_LIB_LSHRDI3
-	select GENERIC_LIB_MULDI3
+	select GENERIC_LIB_ASHLDI3 if !M68000
+	select GENERIC_LIB_ASHRDI3 if !M68000
+	select GENERIC_LIB_LSHRDI3 if !M68000
+	select GENERIC_LIB_MULDI3 if !CPU_HAS_NO_MULDIV64
 	select GENERIC_PCI_IOMAP if PCI
 	select HAS_IOPORT if PCI || ISA || ATARI_ROM_ISA
 	select HAVE_ARCH_LIBGCC_H
@@ -74,6 +74,9 @@ config NO_IOPORT_MAP
 config HZ
 	int
 	default 1000 if CLEOPATRA
+	# Mac Plus: each tick costs ~40k 68000 cycles (timekeeping, PELT), so
+	# fewer ticks leave more of the 7.8 MHz CPU for real work.
+	default 25 if MACPLUS || LISA
 	default 100
 
 config PGTABLE_LEVELS

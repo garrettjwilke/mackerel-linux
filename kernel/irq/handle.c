@@ -245,7 +245,13 @@ irqreturn_t handle_irq_event_percpu(struct irq_desc *desc)
 
 	retval = __handle_irq_event_percpu(desc);
 
-	add_interrupt_randomness(desc->irq_data.irq);
+	/*
+	 * The Mac Plus and the Lisa: each interrupt's mixing (and its work,
+	 * queued every 64) only till the generator's seeded -- after that it
+	 * was some 1% of a 68000, for entropy nothing there needs more of.
+	 */
+	if (!(IS_ENABLED(CONFIG_MACPLUS) || IS_ENABLED(CONFIG_LISA)) || !rng_is_initialized())
+		add_interrupt_randomness(desc->irq_data.irq);
 
 	if (!irq_settings_no_debug(desc))
 		note_interrupt(desc, retval);

@@ -48,6 +48,13 @@ void arch_cpu_idle(void)
 #if defined(MACH_ATARI_ONLY)
 	/* block out HSYNC on the atari (falcon) */
 	__asm__("stop #0x2200" : : : "cc");
+#elif defined(CONFIG_MACPLUS)
+	/*
+	 * STOP saves nothing on a 68000 Mac, and Mini vMac turns it into an
+	 * illegal instruction. The idle loop calls us with interrupts off:
+	 * just let them in and return.
+	 */
+	local_irq_enable();
 #else
 	__asm__("stop #0x2000" : : : "cc");
 #endif

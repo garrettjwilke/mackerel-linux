@@ -455,9 +455,20 @@ static void create_kthread(struct kthread_create_info *create)
 #ifdef CONFIG_NUMA
 	current->pref_node_fork = create->node;
 #endif
+#ifdef CONFIG_LISA
+	/*
+	 * The Lisa: kthreadd's signal handlers shared (all ignored, as
+	 * kthreadd set them), not a 1.3 KB copy each. (CLONE_SIGHAND wants
+	 * CLONE_VM: a kernel thread has no mm to share.) An exec, or a helper
+	 * started from one, takes a copy of its own.
+	 */
+	pid = kernel_thread(kthread, create, create->full_name,
+			    CLONE_FS | CLONE_FILES | CLONE_VM | CLONE_SIGHAND | SIGCHLD);
+#else
 	/* We want our own signal handler (we take no signals by default). */
 	pid = kernel_thread(kthread, create, create->full_name,
 			    CLONE_FS | CLONE_FILES | SIGCHLD);
+#endif
 	if (pid < 0) {
 		/* Release the structure when caller killed by a fatal signal. */
 		struct completion *done = xchg(&create->done, NULL);

@@ -82,8 +82,20 @@ unsigned int sysctl_sched_tunable_scaling = SCHED_TUNABLESCALING_LOG;
  *
  * (default: 0.70 msec * (1 + ilog(ncpus)), units: nanoseconds)
  */
+#ifdef CONFIG_NUGGET
+/*
+ * Mac Plus (7.8 MHz 68000, HZ=50): a context switch plus the tick it
+ * delays takes longer than one 20 ms tick. With a sub-tick slice every
+ * tick asks for another switch, so preempt_schedule_common() never gets
+ * back to the task: all runnable tasks livelock inside the scheduler.
+ * A 100 ms base slice lets each task run before the tick preempts it.
+ */
+unsigned int sysctl_sched_base_slice			= 100000000ULL;
+static unsigned int normalized_sysctl_sched_base_slice	= 100000000ULL;
+#else
 unsigned int sysctl_sched_base_slice			= 700000ULL;
 static unsigned int normalized_sysctl_sched_base_slice	= 700000ULL;
+#endif
 
 __read_mostly unsigned int sysctl_sched_migration_cost	= 500000UL;
 
@@ -644,6 +656,32 @@ static inline s64 entity_key(struct cfs_rq *cfs_rq, struct sched_entity *se)
  * deltas: (v_i - v0), will be in the order of the maximal (virtual) lag
  * induced in the system due to quantisation.
  */
+/*
+ * key * w, the weighted vruntime sums' product. Mac Plus (a 68000: no
+ * 32x32 multiply, let alone 64): s64 * unsigned long was __muldi3, a
+ * 64x64 multiply of half a dozen __mulsi3 calls, about 17 times a
+ * context switch (~10% of it). The keys are small -- a lag or so -- so
+ * when one fits 32 bits, it's mul_u32_u32 (four mulu.w) and the sign.
+ */
+static __always_inline s64 mul_s64_ul(s64 key, unsigned long w)
+{
+#ifdef CONFIG_NUGGET
+	/* nice 0 is 1024, and one to three of them the usual sums: shifts */
+	if (w == 1024)
+		return (s64)((u64)key << 10);
+	if (w == 2048)
+		return (s64)((u64)key << 11);
+	if (w == 3072)
+		return (s64)(((u64)key << 11) + ((u64)key << 10));
+	if (key == (s32)key) {
+		u64 p = mul_u32_u32(key < 0 ? -(u32)key : (u32)key, w);
+
+		return key < 0 ? -(s64)p : (s64)p;
+	}
+#endif
+	return key * w;
+}
+
 static inline unsigned long avg_vruntime_weight(struct cfs_rq *cfs_rq, unsigned long w)
 {
 #ifdef CONFIG_64BIT
@@ -659,7 +697,7 @@ __sum_w_vruntime_add(struct cfs_rq *cfs_rq, struct sched_entity *se)
 	unsigned long weight = avg_vruntime_weight(cfs_rq, se->h_load.weight);
 	s64 w_vruntime, key = entity_key(cfs_rq, se);
 
-	w_vruntime = key * weight;
+	w_vruntime = mul_s64_ul(key, weight);
 	WARN_ON_ONCE((w_vruntime >> 63) != (w_vruntime >> 62));
 
 	cfs_rq->sum_w_vruntime += w_vruntime;
@@ -722,7 +760,7 @@ sum_w_vruntime_sub(struct cfs_rq *cfs_rq, struct sched_entity *se)
 	unsigned long weight = avg_vruntime_weight(cfs_rq, se->h_load.weight);
 	s64 key = entity_key(cfs_rq, se);
 
-	cfs_rq->sum_w_vruntime -= key * weight;
+	cfs_rq->sum_w_vruntime -= mul_s64_ul(key, weight);
 	cfs_rq->sum_weight -= weight;
 }
 
@@ -732,7 +770,7 @@ void update_zero_vruntime(struct cfs_rq *cfs_rq, s64 delta)
 	/*
 	 * v' = v + d ==> sum_w_vruntime' = sum_w_vruntime - d*sum_weight
 	 */
-	cfs_rq->sum_w_vruntime -= cfs_rq->sum_weight * delta;
+	cfs_rq->sum_w_vruntime -= mul_s64_ul(delta, cfs_rq->sum_weight);
 	cfs_rq->zero_vruntime += delta;
 }
 
@@ -763,7 +801,7 @@ u64 avg_vruntime(struct cfs_rq *cfs_rq)
 		if (curr) {
 			unsigned long w = avg_vruntime_weight(cfs_rq, curr->h_load.weight);
 
-			runtime += entity_key(cfs_rq, curr) * w;
+			runtime += mul_s64_ul(entity_key(cfs_rq, curr), w);
 			weight += w;
 		}
 
@@ -930,7 +968,7 @@ static int vruntime_eligible(struct cfs_rq *cfs_rq, u64 vruntime)
 	if (curr && curr->on_rq) {
 		unsigned long weight = avg_vruntime_weight(cfs_rq, curr->h_load.weight);
 
-		avg += entity_key(cfs_rq, curr) * weight;
+		avg += mul_s64_ul(entity_key(cfs_rq, curr), weight);
 		load += weight;
 	}
 
@@ -962,7 +1000,7 @@ static int vruntime_eligible(struct cfs_rq *cfs_rq, u64 vruntime)
 	return avg >= rhs;
 #endif
 #else /* 32bit */
-	return avg >= key * load;
+	return avg >= mul_s64_ul(key, load);
 #endif
 }
 
@@ -6061,8 +6099,24 @@ done:
 /* Update task and its cfs_rq load average */
 static inline void update_load_avg(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 {
-	u64 now = cfs_rq_clock_pelt(cfs_rq);
+	u64 now;
 	int decayed;
+
+#ifdef CONFIG_NUGGET
+	/*
+	 * Mac Plus: one CPU, no cpufreq, no group scheduling: nothing here
+	 * uses the load averages (EEVDF itself goes by weight), and keeping
+	 * them -- 64-bit multiplies and decays at every enqueue, dequeue and
+	 * tick -- was most of the cost of a wakeup on the 68000 (a pipe round
+	 * trip: 30 ms). Only the attach state is kept.
+	 */
+	if (!se->avg.last_update_time && (flags & DO_ATTACH))
+		attach_entity_load_avg(cfs_rq, se);
+	else if (flags & DO_DETACH)
+		detach_entity_load_avg(cfs_rq, se);
+	return;
+#endif
+	now = cfs_rq_clock_pelt(cfs_rq);
 
 	/*
 	 * Track task load average for carrying it to new CPU after migrated, and

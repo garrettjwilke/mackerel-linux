@@ -123,4 +123,5 @@ obj-$(CONFIG_FB_SSD1307)	  += ssd1307fb.o
 obj-$(CONFIG_FB_SIMPLE)           += simplefb.o
 
 # the test framebuffer is last
+obj-$(CONFIG_FB_MACPLUS)         += macplusfb.o
 obj-$(CONFIG_FB_VIRTUAL)          += vfb.o

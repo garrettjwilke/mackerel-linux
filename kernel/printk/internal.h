@@ -45,10 +45,18 @@ int devkmsg_sysctl_set_loglvl(const struct ctl_table *table, int write,
  * the maximum size of a formatted record (i.e. with prefix added
  * per line and dropped messages or in extended message format)
  */
+#ifdef CONFIG_NUGGET
+#define PRINTK_MESSAGE_MAX	512	/* (tiny machines) */
+#else
 #define PRINTK_MESSAGE_MAX	2048
+#endif
 
 /* the maximum size allowed to be reserved for a record */
+#ifdef CONFIG_NUGGET
+#define PRINTKRB_RECORD_MAX	512
+#else
 #define PRINTKRB_RECORD_MAX	1024
+#endif
 
 /* Flags for a single printk record. */
 enum printk_info_flags {

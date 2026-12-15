@@ -117,6 +117,13 @@ long strnlen_user(const char __user *str, long count)
 		 */
 		if (max > count)
 			max = count;
+#ifdef CONFIG_LISA
+		/* only as far as the program's memory goes (access_ok would
+		 * refuse the whole count near a window's end) */
+		max = min(max, lisa_user_room(src_addr));
+		if (!max)
+			return 0;
+#endif
 
 		if (user_read_access_begin(str, max)) {
 			retval = do_strnlen_user(str, count, max);

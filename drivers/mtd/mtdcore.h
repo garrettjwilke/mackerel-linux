@@ -21,8 +21,13 @@ int parse_mtd_partitions(struct mtd_info *master, const char * const *types,
 
 void mtd_part_parser_cleanup(struct mtd_partitions *parts);
 
+#ifdef CONFIG_NUGGET
+static inline int init_mtdchar(void) { return 0; }
+static inline void cleanup_mtdchar(void) { }
+#else
 int __init init_mtdchar(void);
 void __exit cleanup_mtdchar(void);
+#endif
 
 #define mtd_for_each_device(mtd)			\
 	for ((mtd) = __mtd_next_device(0);		\

@@ -122,7 +122,11 @@ static inline struct hlist_bl_head *d_hash(unsigned long hashlen)
 		runtime_const_shift_right_32(hashlen, d_hash_shift);
 }
 
+#ifdef CONFIG_NUGGET
+#define IN_LOOKUP_SHIFT 4	/* (tiny machines) */
+#else
 #define IN_LOOKUP_SHIFT 10
+#endif
 static struct hlist_bl_head in_lookup_hashtable[1 << IN_LOOKUP_SHIFT];
 
 static inline struct hlist_bl_head *in_lookup_hash(const struct dentry *parent,

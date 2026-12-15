@@ -32,7 +32,15 @@ void *memset(void *s, int c, size_t count)
 	temp = count >> 2;
 	if (temp) {
 		long *ls = s;
-#if defined(CONFIG_M68000) || defined(CONFIG_COLDFIRE)
+#if defined(CONFIG_M68000)
+		/* unrolled: the loop costs about as much as each store */
+		for (; temp >= 8; temp -= 8) {
+			*ls++ = c; *ls++ = c; *ls++ = c; *ls++ = c;
+			*ls++ = c; *ls++ = c; *ls++ = c; *ls++ = c;
+		}
+		for (; temp; temp--)
+			*ls++ = c;
+#elif defined(CONFIG_COLDFIRE)
 		for (; temp; temp--)
 			*ls++ = c;
 #else

@@ -24,6 +24,8 @@
 #define NR_IRQS 72
 #elif defined(CONFIG_Q40)
 #define NR_IRQS	43
+#elif defined(CONFIG_NUGGET)
+#define NR_IRQS	8	/* the Plus and the Lisa: the 68000's 7 levels */
 #elif defined(CONFIG_AMIGA) || !defined(CONFIG_MMU)
 #define NR_IRQS	32
 #elif defined(CONFIG_APOLLO)

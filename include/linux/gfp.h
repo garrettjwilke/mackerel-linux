@@ -325,6 +325,18 @@ extern unsigned long get_zeroed_page_noprof(gfp_t gfp_mask);
 #define get_zeroed_page(...)			alloc_hooks(get_zeroed_page_noprof(__VA_ARGS__))
 
 void *alloc_pages_exact_noprof(size_t size, gfp_t gfp_mask) __alloc_size(1);
+#ifdef CONFIG_NUGGET
+void *alloc_pages_run(unsigned long nr);	/* nr pages in a row, not aligned */
+unsigned long nugget_free_run(void);	/* the longest run of free pages */
+#ifdef CONFIG_LISA
+unsigned long lisa_pages(unsigned long *start);	/* compaction's (mm/page_alloc.c) */
+bool lisa_room_for(unsigned long n);
+void lisa_free_map(u8 *map, u8 mark);
+bool lisa_take_free(unsigned long first, unsigned long n, u8 *map, u8 mark);
+bool lisa_swap_for_kernel(gfp_t gfp);	/* (arch/m68k/68000/lisa/swap.c) */
+void lisa_note(const char *what, unsigned long len);	/* (and /proc/lisamap) */
+#endif
+#endif
 #define alloc_pages_exact(...)			alloc_hooks(alloc_pages_exact_noprof(__VA_ARGS__))
 
 void free_pages_exact(void *virt, size_t size);

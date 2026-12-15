@@ -445,6 +445,22 @@ unsigned long __clear_user(void __user *to, unsigned long n);
 #define clear_user	__clear_user
 
 #else /* !CONFIG_MMU */
+#ifdef CONFIG_LISA
+/*
+ * The Lisa's MMU: a pointer from a user program is good only within its
+ * windows (arch/m68k/68000/lisa/mmu.c); lisa_user_room says how much of
+ * its memory there is from addr on (everything, for a kernel thread, or
+ * with the MMU off).
+ */
+unsigned long lisa_user_room(unsigned long addr);
+bool lisa_user_ok(unsigned long addr, unsigned long size);	/* (quicker) */
+
+static inline int __access_ok(const void __user *ptr, unsigned long size)
+{
+	return !size || lisa_user_ok((unsigned long)ptr, size);
+}
+#define __access_ok __access_ok
+#endif
 #include <asm-generic/uaccess.h>
 #endif
 

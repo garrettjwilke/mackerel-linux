@@ -917,6 +917,30 @@ void __init random_init(void)
 		       "entropy collection will consequently suffer.");
 }
 
+#ifdef CONFIG_NUGGET
+/*
+ * Nugget Linux (the Mac Plus, the Lisa): no cycle counter, and too few
+ * interrupts for the pool ever to fill, so the CRNG was never ready -- and
+ * every read of /dev/urandom first ran try_to_generate_entropy, which on a
+ * 68000 at 5 MHz took a few hundred ms. uClibc reads 4 bytes of it as each
+ * program starts (its stack guard): half of an empty program's second on
+ * the Lisa. So it's called ready at boot, from what there is (the clock,
+ * the timer, the kernel's memory as boot left it). Not secure, and these
+ * machines don't pretend to be.
+ */
+static int __init nugget_random_ready(void)
+{
+	unsigned long v[4] = { jiffies, random_get_entropy(), get_cycles(),
+			       (unsigned long)ktime_get_real_ns() };
+
+	mix_pool_bytes(v, sizeof(v));
+	mix_pool_bytes((void *)PAGE_OFFSET, 4096);
+	credit_init_bits(POOL_READY_BITS);
+	return 0;
+}
+late_initcall(nugget_random_ready);
+#endif
+
 /*
  * Add device- or boot-specific data to the input pool to help
  * initialize it.

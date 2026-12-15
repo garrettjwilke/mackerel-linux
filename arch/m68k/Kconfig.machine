@@ -3,6 +3,120 @@ comment "Machine Types"
 
 if M68KCLASSIC
 
+config NUGGET
+	bool
+	help
+	  Nugget Linux's small, slow machines (the Mac Plus, the Lisa): the
+	  tweaks to shared kernel code for a 68000 with a few MB (scheduler,
+	  workqueues, memory reserves, pipes, romfs). Selected by them.
+
+config NUGGET_LOW_KERNEL
+	bool
+	help
+	  The Lisa's 2 MB: the kernel's memory (slab, stacks, the page cache) from the
+	  lowest free block, programs' from the top (alloc_pages_run), so
+	  the kernel's pages don't break up the room a program's code needs
+	  in one piece. Selected by the Lisa.
+
+config MACPLUS
+	bool "Apple Macintosh Plus (68000, NOMMU)"
+	depends on M68000
+	select NUGGET
+	help
+	  Support for the Apple Macintosh Plus (and 512Ke) running without an
+	  MMU. The kernel is loaded by a Mac OS application, takes over the
+	  machine, and uses the modem port (SCC channel A) as its console.
+
+config MACPLUS_PROF
+	bool "Mac Plus sampling profiler (/proc/pcprof)"
+	depends on MACPLUS && PROC_FS
+	help
+	  A debugging aid: the timer tick and the VBL record where the CPU
+	  was, readable from /proc/pcprof. Say N.
+
+config MACPLUS_BOOTLOG
+	bool "Mac Plus: the kernel's messages on the screen at boot"
+	depends on MACPLUS && PRINTK
+	default y
+	help
+	  The kernel's messages scroll on the screen from the first one
+	  until the framebuffer console takes over. Without it the boot
+	  looks as the Lisa's (which has no room for printk): the loader's
+	  screen stays, with a line saying what the kernel's doing (the
+	  messages are in dmesg). Say Y.
+
+config MACPLUS_MOUSE
+	bool "Mac Plus mouse"
+	depends on MACPLUS && INPUT && SERIAL_MACPLUS_SCC
+	default y
+	help
+	  The mouse on the Mac Plus's mouse port, as an input device
+	  (relative X/Y and one button). Its movement interrupts through
+	  the SCC, so it needs the Mac Plus serial driver.
+
+config MACPLUS_FLOPPY
+	bool "Mac Plus floppy drives"
+	depends on MACPLUS
+	default y
+	help
+	  The internal and external 800K Sony drives, through the IWM, as
+	  character devices /dev/fd0 and /dev/fd1: the whole disk as 1600
+	  512-byte blocks, in .dsk image order. Writing formats as it goes.
+
+config MACPLUS_HDROOT
+	bool "Mac Plus: the root on the disk booted from, not in RAM"
+	depends on MACPLUS && MACPLUS_FLOPPY
+	select MACPLUS_SCSI
+	select MTD
+	help
+	  The hard disk's system: the loader leaves the root's ROMfs on the
+	  disk (an HD20 or a SCSI disk), and floppy.c's hd0root reads it from
+	  there as an MTD device -- only what runs taken into RAM.
+
+config MACPLUS_SCSI
+	bool
+	help
+	  The NCR 5380 bus primitives the Mac Plus SCSI drivers share.
+
+config MACPLUS_ENSC
+	bool "Asante EN/SC SCSI Ethernet adapter"
+	depends on MACPLUS && NET
+	select MACPLUS_SCSI
+	help
+	  The Asante EN/SC: a DP8390 Ethernet chip behind a SCSI interface,
+	  driven through the Mac Plus's NCR 5380 directly (no SCSI layer),
+	  polled (it has no interrupt). Found at boot by its identity in
+	  block 0; it's eth0.
+
+config MACPLUS_DAYNA
+	bool "DaynaPORT SCSI/Link Ethernet adapter"
+	depends on MACPLUS && NET
+	select MACPLUS_SCSI
+	help
+	  The DaynaPORT SCSI/Link, and what emulates one (BlueSCSI v2's
+	  network mode, the Snow emulator): whole frames by SCSI READ and
+	  WRITE, through the Mac Plus's NCR 5380 directly, polled. Found at
+	  boot by INQUIRY; it's eth0 (eth1 with an EN/SC as well).
+
+config LISA
+	bool "Apple Lisa 2/10 (68000, NOMMU)"
+	depends on M68000 && !MACPLUS
+	select NUGGET
+	select NUGGET_LOW_KERNEL
+	help
+	  Support for the Apple Lisa 2/10 with 2 MB of RAM, running without
+	  using its MMU (the boot ROM's mapping is kept: memory one to one,
+	  I/O at 0xFC0000). Loaded by Nugget Linux's Lisa floppy loader
+	  (lisa/ in the Nugget Linux tree).
+
+config LISA_SCC
+	bool "Lisa serial ports"
+	depends on LISA && TTY
+	default y
+	help
+	  Serial A (ttyS0) and Serial B (ttyS1), the Lisa's Z8530: a plain
+	  tty driver (arch/m68k/68000/lisa/scc.c), not serial_core's.
+
 config AMIGA
 	bool "Amiga support"
 	depends on MMU

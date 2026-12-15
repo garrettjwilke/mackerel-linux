@@ -1033,6 +1033,8 @@ static void __init tcp_metrics_hash_alloc(void)
 	if (!slots) {
 		if (totalram_pages() >= 128 * 1024)
 			slots = 16 * 1024;
+		else if (IS_ENABLED(CONFIG_NUGGET))
+			slots = 16;	/* Mac Plus: 64 bytes, not 32 KB */
 		else
 			slots = 8 * 1024;
 	}

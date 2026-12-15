@@ -909,6 +909,64 @@ static bool task_will_free_mem(struct task_struct *task)
 	return ret;
 }
 
+#ifdef CONFIG_NUGGET
+/*
+ * The Mac Plus: say so on the stopped program's terminal (nxterm's, a
+ * serial line), where its user is looking -- otherwise a command just
+ * vanishes, and the kernel's line above goes to the console, under the
+ * desktop. Not the console itself: it has that line already, and while
+ * the desktop is up, text there would land on it. Written later, by a
+ * worker: writing to a terminal can sleep. One message at a time.
+ */
+#include <linux/tty.h>
+#include <linux/tty_driver.h>
+
+static struct tty_struct *oom_tty;
+static char oom_msg[80];
+
+static void oom_tell_work(struct work_struct *w)
+{
+	struct tty_struct *tty = xchg(&oom_tty, NULL);
+
+	if (tty) {
+		tty_write_message(tty, oom_msg);
+		tty_kref_put(tty);
+	}
+}
+static DECLARE_WORK(oom_tell_w, oom_tell_work);
+
+static void oom_tell(struct task_struct *victim)
+{
+	struct tty_struct *tty;
+	unsigned long flags;
+
+	if (READ_ONCE(oom_tty) || !lock_task_sighand(victim, &flags))
+		return;
+	tty = tty_kref_get(victim->signal->tty);
+	unlock_task_sighand(victim, &flags);
+	if (!tty)
+		return;
+	if (tty->driver->type == TTY_DRIVER_TYPE_CONSOLE) {
+		tty_kref_put(tty);
+		return;
+	}
+	/* "exe": a BusyBox command, still being loaded (/proc/self/exe) */
+	if (!strcmp(victim->comm, "exe"))
+		snprintf(oom_msg, sizeof(oom_msg),
+			 "\r\nOut of memory: a command was stopped.\r\n");
+	else
+		snprintf(oom_msg, sizeof(oom_msg),
+			 "\r\nOut of memory: %s was stopped.\r\n", victim->comm);
+	if (cmpxchg(&oom_tty, NULL, tty)) {
+		tty_kref_put(tty);
+		return;
+	}
+	schedule_work(&oom_tell_w);
+}
+#else
+static inline void oom_tell(struct task_struct *victim) { }
+#endif
+
 static void __oom_kill_process(struct task_struct *victim, const char *message)
 {
 	struct task_struct *p;
@@ -950,6 +1008,7 @@ static void __oom_kill_process(struct task_struct *victim, const char *message)
 		from_kuid(&init_user_ns, task_uid(victim)),
 		mm_pgtables_bytes(mm) >> 10, victim->signal->oom_score_adj);
 	task_unlock(victim);
+	oom_tell(victim);
 
 	/*
 	 * Kill all user processes sharing victim->mm in other thread groups, if

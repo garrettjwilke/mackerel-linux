@@ -19,6 +19,7 @@
 #include <linux/export.h>
 #include <linux/mm.h>
 #include <linux/sched/mm.h>
+#include <linux/ramfs.h>
 #include <linux/mman.h>
 #include <linux/swap.h>
 #include <linux/file.h>
@@ -41,6 +42,9 @@
 #include <asm/tlbflush.h>
 #include <asm/mmu_context.h>
 #include "internal.h"
+#ifdef CONFIG_LISA
+#include <asm/lisa_mmu.h>
+#endif
 
 unsigned long highest_memmap_pfn;
 int heap_stack_gap = 0;
@@ -521,6 +525,22 @@ static void free_page_series(unsigned long from, unsigned long to)
 	}
 }
 
+#ifdef CONFIG_LISA
+/* a private copy's pages given back: one run, or its two (lisa_split) */
+static void region_free_pages(struct vm_region *r)
+{
+	if (r->lisa_split) {
+		free_page_series(r->vm_start, r->vm_start + r->lisa_split);
+		free_page_series(r->lisa_phys2,
+				 r->lisa_phys2 + (r->vm_top - r->vm_start) - r->lisa_split);
+		r->lisa_split = r->lisa_phys2 = 0;
+	} else
+		free_page_series(r->vm_start, r->vm_top);
+}
+#else
+#define region_free_pages(r)	free_page_series((r)->vm_start, (r)->vm_top)
+#endif
+
 /*
  * release a reference to a region
  * - the caller must hold the region semaphore for writing, which this releases
@@ -533,6 +553,21 @@ static void __put_nommu_region(struct vm_region *region)
 	BUG_ON(!nommu_region_tree.rb_node);
 
 	if (--region->vm_usage == 0) {
+#ifdef CONFIG_LISA
+		/* swapped out: its slots, not pages, and not in the tree */
+		if (region->lisa_slot) {
+			up_write(&nommu_region_sem);
+			if (region->vm_file)
+				fput(region->vm_file);
+			lisa_swap_drop(region);
+			kmem_cache_free(vm_region_jar, region);
+			return;
+		}
+#endif
+#ifdef CONFIG_LISA
+		if (region->lisa_kept)		/* (its code's copy in swap) */
+			lisa_swap_forget(region, true);
+#endif
 		if (region->vm_top > region->vm_start)
 			delete_nommu_region(region);
 		up_write(&nommu_region_sem);
@@ -543,12 +578,48 @@ static void __put_nommu_region(struct vm_region *region)
 		/* IO memory and memory shared directly out of the pagecache
 		 * from ramfs/tmpfs mustn't be released here */
 		if (region->vm_flags & VM_MAPPED_COPY)
-			free_page_series(region->vm_start, region->vm_top);
+			region_free_pages(region);
 		kmem_cache_free(vm_region_jar, region);
 	} else {
 		up_write(&nommu_region_sem);
 	}
 }
+
+#ifdef CONFIG_LISA
+/*
+ * The Lisa's swap (arch/m68k/68000/lisa/swap.c), with nommu_region_sem held
+ * for writing: a private copy's pages given back (what was in them is on
+ * the ProFile), and new ones for it (filled before it's placed). Its sizes
+ * are kept from 0 in between.
+ */
+void nommu_region_release(struct vm_region *r)
+{
+	delete_nommu_region(r);
+	region_free_pages(r);		/* (back as one run, or as fits: swap.c) */
+	r->vm_end -= r->vm_start;
+	r->vm_top -= r->vm_start;
+	r->vm_start = 0;
+}
+
+void nommu_region_place(struct vm_region *r, unsigned long base)
+{
+	r->vm_start = base;
+	r->vm_end += base;
+	r->vm_top += base;
+	atomic_long_add((r->vm_top - base) >> PAGE_SHIFT, &mmap_pages_allocated);
+	add_nommu_region(r);
+}
+
+/* compaction (swap.c): the region's memory copied to base, which it's now */
+void nommu_region_move(struct vm_region *r, unsigned long base)
+{
+	delete_nommu_region(r);
+	r->vm_end += base - r->vm_start;
+	r->vm_top += base - r->vm_start;
+	r->vm_start = base;
+	add_nommu_region(r);
+}
+#endif
 
 /*
  * release a reference to a region
@@ -618,6 +689,10 @@ static void delete_vma(struct mm_struct *mm, struct vm_area_struct *vma)
 	vma_close(vma);
 	if (vma->vm_file)
 		fput(vma->vm_file);
+#ifdef CONFIG_LISA
+	if (nommu_vma_windowed(vma))
+		lisa_window_unmap(mm, vma->vm_start, vma->vm_end - vma->vm_start);
+#endif
 	put_nommu_region(vma->vm_region);
 	vm_area_free(vma);
 }
@@ -911,6 +986,42 @@ static int do_mmap_shared_file(struct vm_area_struct *vma)
 /*
  * set up a private mapping or an anonymous shared mapping
  */
+#ifdef CONFIG_LISA
+static void *lisa_take_file_pages(struct file *file, pgoff_t pgoff, unsigned long n);
+#endif
+#if defined(CONFIG_NUGGET) && !defined(CONFIG_LISA)
+/*
+ * The Plus: the page cache's clean pages, dropped (as drop_caches does,
+ * which needs sysctl). A root read from the disk (hd0root: the hard
+ * disk's system) leaves its files' pages scattered through free memory, which
+ * kswapd never reclaims while there's plenty free -- but a program's
+ * code wants a run of free pages, which they break up.
+ */
+static void nugget_drop_one(struct super_block *sb, void *unused)
+{
+	struct inode *inode, *toput = NULL;
+
+	spin_lock(&sb->s_inode_list_lock);
+	list_for_each_entry(inode, &sb->s_inodes, i_sb_list) {
+		spin_lock(&inode->i_lock);
+		if ((inode_state_read(inode) & (I_FREEING | I_WILL_FREE | I_NEW)) ||
+		    mapping_empty(inode->i_mapping)) {
+			spin_unlock(&inode->i_lock);
+			continue;
+		}
+		__iget(inode);
+		spin_unlock(&inode->i_lock);
+		spin_unlock(&sb->s_inode_list_lock);
+		invalidate_mapping_pages(inode->i_mapping, 0, -1);
+		iput(toput);
+		toput = inode;
+		spin_lock(&sb->s_inode_list_lock);
+	}
+	spin_unlock(&sb->s_inode_list_lock);
+	iput(toput);
+}
+#endif
+
 static int do_mmap_private(struct vm_area_struct *vma,
 			   struct vm_region *region,
 			   unsigned long len,
@@ -919,6 +1030,9 @@ static int do_mmap_private(struct vm_area_struct *vma,
 	unsigned long total, point;
 	void *base;
 	int ret, order;
+#ifdef CONFIG_LISA
+	bool taken = false;
+#endif
 
 	/*
 	 * Invoke the file's mapping function so that it can keep track of
@@ -956,9 +1070,64 @@ static int do_mmap_private(struct vm_area_struct *vma,
 	if (sysctl_nr_trim_pages && total - point >= sysctl_nr_trim_pages)
 		total = point;
 
+#ifdef CONFIG_NUGGET
+	/*
+	 * The Mac Plus: do_mmap holds nommu_region_sem here, and a process
+	 * the out-of-memory killer stops needs it to exit (delete_vma): an
+	 * allocation that waited on the killer here waited for ever (a
+	 * program starting as memory ran out, and everything behind it).
+	 * Fail instead: the program, or its exec, gets ENOMEM.
+	 */
+#ifdef CONFIG_LISA
+	/*
+	 * The Lisa: the pages needn't be an aligned power of two (its windows
+	 * start anywhere: alloc_pages_run), and if there's no run of them,
+	 * other processes' memory is moved to make one, or a sleeping process
+	 * goes to the ProFile (lisa_get_run, swap.c).
+	 */
+	total = point;
+	region->lisa_split = region->lisa_phys2 = 0;
+	/* (an app's code from its used-up copy: the file's own pages, if
+	 * they're one run, made this copy -- nothing to read) */
+	if (vma->vm_file) {
+		base = lisa_take_file_pages(vma->vm_file, vma->vm_pgoff, total);
+		if (ramfs_lisa_consumable(vma->vm_file))	/* (/proc/lisamap) */
+			lisa_note(base ? "code taken" : "code copied", total);
+		if (base) {
+			taken = true;
+			goto have;
+		}
+	}
+	/* (two runs will do, if there's no one -- quicker than moving or
+	 * swapping others to make one; a file's copy is read into both) */
+	base = lisa_take_runs(total, 0, true, region);
+	if (!base)
+		base = lisa_get_run(total, current->mm);
+#else
+	/*
+	 * The Plus: if there's no aligned block for it, any run of free pages
+	 * will do (a program's memory can start anywhere) -- what used to fail
+	 * once memory was in pieces, though there was enough of it.
+	 */
+	base = alloc_pages_exact(total << PAGE_SHIFT,
+				 GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN);
+	if (!base) {
+		total = point;
+		base = alloc_pages_run(total);
+	}
+	if (!base) {	/* (the page cache's pages in the way: dropped, and again) */
+		iterate_supers(nugget_drop_one, NULL);
+		base = alloc_pages_run(total);
+	}
+#endif
+#else
 	base = alloc_pages_exact(total << PAGE_SHIFT, GFP_KERNEL);
+#endif
 	if (!base)
 		goto enomem;
+#ifdef CONFIG_LISA
+have:
+#endif
 
 	atomic_long_add(total, &mmap_pages_allocated);
 
@@ -971,6 +1140,11 @@ static int do_mmap_private(struct vm_area_struct *vma,
 	vma->vm_start = region->vm_start;
 	vma->vm_end   = region->vm_start + len;
 
+#ifdef CONFIG_LISA
+	if (taken)
+		;	/* (its contents there already) */
+	else
+#endif
 	if (vma->vm_file) {
 		/* read the contents of a file into the copy */
 		loff_t fpos;
@@ -978,6 +1152,35 @@ static int do_mmap_private(struct vm_area_struct *vma,
 		fpos = vma_start_pgoff(vma);
 		fpos <<= PAGE_SHIFT;
 
+#ifdef CONFIG_LISA
+		if (region->lisa_split && len > region->lisa_split) {
+			/* (in two runs: read into each) */
+			unsigned long sp = region->lisa_split;
+
+			ret = kernel_read(vma->vm_file, base, sp, &fpos);
+			if (ret < 0)
+				goto error_free;
+			if (ret == sp) {
+				ssize_t r2 = kernel_read(vma->vm_file, (void *)region->lisa_phys2,
+							 len - sp, &fpos);
+
+				if (r2 < 0) {
+					ret = r2;
+					goto error_free;
+				}
+				ret += r2;
+			}
+			/* clear the last little bit, in whichever run it is */
+			if (ret < sp)
+				memset(base + ret, 0, sp - ret);
+			if (ret < len) {
+				unsigned long from = max_t(unsigned long, ret, sp) - sp;
+
+				memset((void *)region->lisa_phys2 + from, 0, len - sp - from);
+			}
+		} else
+#endif
+		{
 		ret = kernel_read(vma->vm_file, base, len, &fpos);
 		if (ret < 0)
 			goto error_free;
@@ -985,26 +1188,103 @@ static int do_mmap_private(struct vm_area_struct *vma,
 		/* clear the last little bit */
 		if (ret < len)
 			memset(base + ret, 0, len - ret);
+#if defined(CONFIG_NUGGET) && !defined(CONFIG_LISA)
+		/*
+		 * The Plus: the file's pages in the page cache, dropped now its
+		 * copy's made -- a root read from the disk (hd0root: the hard
+		 * disk's system) would otherwise keep each program twice, the cached
+		 * pages scattered through free memory (and counted free by
+		 * nobody: the desktop's room check saw 32 KB in one piece).
+		 * The root in RAM (the floppies') has none to drop.
+		 */
+		invalidate_mapping_pages(vma->vm_file->f_mapping, 0, -1);
+#endif
+		}
 
 	} else {
 		vma_set_anonymous(vma);
 	}
 
+#ifdef CONFIG_LISA
+	/* its window: where the process sees it */
+	vma->vm_start = lisa_window_map2(current->mm, region->vm_start,
+					 region->lisa_split, region->lisa_phys2, len,
+					 vma->vm_flags & VM_WRITE);
+	if (!vma->vm_start) {
+		ret = -ENOMEM;
+		goto error_free;
+	}
+	vma->vm_end = vma->vm_start + len;
+#endif
 	return 0;
 
 error_free:
-	free_page_series(region->vm_start, region->vm_top);
+	region_free_pages(region);
 	region->vm_start = vma->vm_start = 0;
 	region->vm_end   = vma->vm_end = 0;
 	region->vm_top   = 0;
 	return ret;
 
 enomem:
+#ifdef CONFIG_LISA
+	lisa_note("mmap", len);
+#endif
 	pr_err("Allocation of length %lu from process %d (%s) failed\n",
 	       len, current->pid, current->comm);
 	show_mem();
 	return -ENOMEM;
 }
+
+#ifdef CONFIG_LISA
+/*
+ * Pages pgoff..pgoff + n - 1 of a consumable file (fs/ramfs/file-nommu.c),
+ * out of it (a hole then: the caller has read what follows already), as
+ * alloc_pages_run would give
+ * them: one run, each page its own, refcounted once. NULL (and the file as
+ * it was) unless they're all there, side by side, and held by no one else.
+ */
+static void *lisa_take_file_pages(struct file *file, pgoff_t pgoff, unsigned long n)
+{
+	struct address_space *mapping = file->f_mapping;
+	struct page *first = NULL;
+	unsigned long i;
+
+	if (!n || !ramfs_lisa_consumable(file))
+		return NULL;
+	/* (no inode lock: do_mmap holds the mmap lock, which comes after it;
+	 * and the file is this exec's alone) */
+	lru_add_drain();	/* (pages lately written: on the LRU now, their batch's
+				 * reference dropped) */
+	for (i = 0; i < n; i++) {
+		struct page *page = find_get_page(mapping, pgoff + i);
+
+		if (page && !first && i == 0)
+			first = page;
+		if (!page || page != first + i || PageCompound(page) ||
+		    page_count(page) != 2) {	/* (the page cache's, and ours) */
+			if (page)
+				put_page(page);
+			while (i--)
+				put_page(first + i);
+			return NULL;
+		}
+	}
+	for (i = 0; i < n; i++) {
+		struct folio *folio = page_folio(first + i);
+
+		folio_lock(folio);
+		if (folio_isolate_lru(folio))	/* (+1) */
+			folio_put(folio);
+		filemap_remove_folio(folio);	/* (the page cache's: -1) */
+		folio_clear_active(folio);
+		folio_clear_unevictable(folio);
+		folio_clear_dirty(folio);
+		folio_unlock(folio);
+		/* ours, the one left */
+	}
+	return page_address(first);
+}
+#endif
 
 /*
  * handle mapping creation for uClinux
@@ -1035,6 +1315,12 @@ unsigned long do_mmap(struct file *file,
 				    &capabilities);
 	if (ret < 0)
 		return ret;
+#ifdef CONFIG_LISA
+	/* (an app's code from its used-up copy: a private copy, its pages
+	 * taken from the file -- do_mmap_private, fs/ramfs/file-nommu.c) */
+	if (file && ramfs_lisa_consumable(file))
+		capabilities &= ~NOMMU_MAP_DIRECT;
+#endif
 
 	if (current->mm->map_count >= get_sysctl_max_map_count())
 		return -ENOMEM;
@@ -1124,9 +1410,36 @@ unsigned long do_mmap(struct file *file,
 			vma->vm_start = start;
 			vma->vm_end = start + len;
 
-			if (pregion->vm_flags & VM_MAPPED_COPY)
+			if (pregion->vm_flags & VM_MAPPED_COPY) {
 				vm_flags_set(vma, VM_MAPPED_COPY);
-			else {
+#ifdef CONFIG_LISA
+				{
+					/* (its memory may be two runs: the window
+					 * joins what of them this maps) */
+					unsigned long o = (pgoff - pregion->vm_pgoff) << PAGE_SHIFT;
+					unsigned long sp = pregion->lisa_split;
+
+					if (sp && o < sp && o + len > sp)
+						start = lisa_window_map2(current->mm,
+									 pregion->vm_start + o, sp - o,
+									 pregion->lisa_phys2, len,
+									 vma->vm_flags & VM_WRITE);
+					else
+						start = lisa_window_map(current->mm,
+									lisa_region_phys(pregion, o), len,
+									vma->vm_flags & VM_WRITE);
+				}
+				if (!start) {
+					ret = -ENOMEM;
+					vma->vm_region = NULL;
+					pregion->vm_usage--;
+					pregion = NULL;
+					goto error_just_free;
+				}
+				vma->vm_start = start;
+				vma->vm_end = start + len;
+#endif
+			} else {
 				ret = do_mmap_shared_file(vma);
 				if (ret < 0) {
 					vma->vm_region = NULL;
@@ -1183,12 +1496,26 @@ unsigned long do_mmap(struct file *file,
 	if (ret < 0)
 		goto error_just_free;
 
-	/* clear anonymous mappings that don't ask for uninitialized data */
+	/*
+	 * clear anonymous mappings that don't ask for uninitialized data
+	 * (Nugget: exec may, its own -- binfmt_flat's data, read over at
+	 * once, and only the rest cleared: a program can't ask, as it can't
+	 * be in exec)
+	 */
 	if (!vma->vm_file &&
-	    (!IS_ENABLED(CONFIG_MMAP_ALLOW_UNINITIALIZED) ||
-	     !(flags & MAP_UNINITIALIZED)))
+	    (!(IS_ENABLED(CONFIG_MMAP_ALLOW_UNINITIALIZED) ||
+	       (IS_ENABLED(CONFIG_NUGGET) && current->in_execve)) ||
+	     !(flags & MAP_UNINITIALIZED))) {
+#ifdef CONFIG_LISA
+		if (region->lisa_split) {	/* (its two runs) */
+			memset((void *)region->vm_start, 0, region->lisa_split);
+			memset((void *)region->lisa_phys2, 0,
+			       region->vm_end - region->vm_start - region->lisa_split);
+		} else
+#endif
 		memset((void *)region->vm_start, 0,
 		       region->vm_end - region->vm_start);
+	}
 
 	/* okay... we have a mapping; now we have to register it */
 	result = vma->vm_start;
@@ -1197,6 +1524,22 @@ unsigned long do_mmap(struct file *file,
 
 share:
 	BUG_ON(!vma->vm_region);
+#ifdef CONFIG_LISA
+	/* a device's memory (the screen: /dev/fb0) through a window too, as
+	 * user programs don't reach RAM where it is (the romfs they do) */
+	if (!(vma->vm_flags & VM_MAPPED_COPY)) {
+		unsigned long w = lisa_window_direct(current->mm, vma->vm_start,
+						     vma->vm_end - vma->vm_start,
+						     vma->vm_flags & VM_WRITE);
+
+		if (!w) {
+			ret = -ENOMEM;
+			goto error_just_free;
+		}
+		vma->vm_end = w + (vma->vm_end - vma->vm_start);
+		vma->vm_start = result = w;
+	}
+#endif
 	vma_iter_config(&vmi, vma->vm_start, vma->vm_end);
 	if (vma_iter_prealloc(&vmi, vma))
 		goto error_vma_iter_prealloc;
@@ -1250,6 +1593,10 @@ error_vma_iter_prealloc:
 	show_mem();
 	ret = -ENOMEM;
 
+#ifdef CONFIG_LISA
+	if (nommu_vma_windowed(vma))
+		lisa_window_unmap(current->mm, vma->vm_start, vma->vm_end - vma->vm_start);
+#endif
 	/* in case that the region is allocated via do_mmap_private() */
 	if ((region->vm_usage == 1) && (region->vm_flags & VM_MAPPED_COPY))
 		free_page_series(region->vm_start, region->vm_top);
@@ -1495,6 +1842,8 @@ int do_munmap(struct mm_struct *mm, unsigned long start, size_t len, struct list
 			goto erase_whole_vma;
 		if (start < vma->vm_start || end > vma->vm_end)
 			return -EINVAL;
+		if (nommu_vma_windowed(vma))
+			return -EINVAL;	/* (uClibc unmaps whole ones) */
 		if (offset_in_page(start))
 			return -EINVAL;
 		if (end != vma->vm_end && offset_in_page(end))
@@ -1600,6 +1949,13 @@ static unsigned long do_mremap(unsigned long addr,
 	if (new_len > vma->vm_region->vm_end - vma->vm_region->vm_start)
 		return (unsigned long) -ENOMEM;
 
+#ifdef CONFIG_LISA
+	/* (in two runs: not in place -- realloc copies it) */
+	if (nommu_vma_windowed(vma) &&
+	    (vma->vm_region->lisa_split ||
+	     lisa_window_resize(current->mm, vma->vm_start, old_len, new_len)))
+		return (unsigned long) -ENOMEM;
+#endif
 	/* all checks complete - do it */
 	vma->vm_end = vma->vm_start + new_len;
 	return vma->vm_start;
@@ -1686,14 +2042,41 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
 		/* don't overrun this mapping */
 		if (addr + len >= vma->vm_end)
 			len = vma->vm_end - addr;
+#ifdef CONFIG_LISA
+		/* nor its first run, if it's in two (the caller asks again) */
+		if (vma->vm_region && vma->vm_region->lisa_split &&
+		    !vma->vm_region->lisa_slot) {
+			unsigned long off = ((vma->vm_pgoff - vma->vm_region->vm_pgoff) << PAGE_SHIFT) +
+					    (addr - vma->vm_start);
+
+			if (off < vma->vm_region->lisa_split &&
+			    off + len > vma->vm_region->lisa_split)
+				len = vma->vm_region->lisa_split - off;
+		}
+#endif
 
 		/* only read or write mappings where it is permitted */
-		if (write && vma->vm_flags & VM_MAYWRITE)
+#ifdef CONFIG_LISA
+		if (vma->vm_region && vma->vm_region->lisa_slot) {
+			/* swapped out (ps's /proc/N/cmdline): read there */
+			if (write || !(vma->vm_flags & VM_MAYREAD) ||
+			    lisa_swap_read(vma->vm_region,
+					   nommu_vma_phys(vma, addr), buf, len))
+				len = 0;
+		} else
+#endif
+		if (write && vma->vm_flags & VM_MAYWRITE) {
+#ifdef CONFIG_LISA
+			/* (written -- a debugger's breakpoint in its code: the
+			 * copy kept in swap no longer the same) */
+			if (vma->vm_region && vma->vm_region->lisa_kept)
+				lisa_swap_forget(vma->vm_region, false);
+#endif
 			copy_to_user_page(vma, NULL, addr,
-					 (void *) addr, buf, len);
-		else if (!write && vma->vm_flags & VM_MAYREAD)
+					 (void *) nommu_vma_phys(vma, addr), buf, len);
+		} else if (!write && vma->vm_flags & VM_MAYREAD)
 			copy_from_user_page(vma, NULL, addr,
-					    buf, (void *) addr, len);
+					    buf, (void *) nommu_vma_phys(vma, addr), len);
 		else
 			len = 0;
 	} else {
@@ -1772,7 +2155,7 @@ static int __copy_remote_vm_str(struct mm_struct *mm, unsigned long addr,
 
 	/* only read mappings where it is permitted */
 	if (vma->vm_flags & VM_MAYREAD) {
-		ret = strscpy(buf, (char *)addr, len);
+		ret = strscpy(buf, (char *)nommu_vma_phys(vma, addr), len);
 		if (ret < 0)
 			ret = len - 1;
 	}
@@ -1931,3 +2314,93 @@ int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
 	mmap_write_unlock(oldmm);
 	return 0;
 }
+
+#ifdef CONFIG_LISA
+/*
+ * nr pages in a row for the RAM disk (fs/ramfs/file-nommu.c: a file a
+ * program runs from), as do_mmap_private finds them for a program's
+ * memory: a run of free pages, else sleeping processes to the ProFile
+ * until there is one. NULL if none.
+ */
+/*
+ * n pages for region r, quickly (no compaction, no swapping): one run, or
+ * if there's none and split, two -- the first k pages long (0: the
+ * longest that's there and fits a segment), the rest anywhere. Its first
+ * run must be where its window's stack segment can start: 128 KB below it
+ * less its own length, at or above 0.
+ *
+ * lisa_split=force on the kernel's command line (testing): every
+ * anonymous mapping of two pages or more in two, as near halves as fit.
+ */
+static bool lisa_split_force;
+unsigned long lisa_splits;		/* (how many: /proc/lisaswap) */
+
+static int __init lisa_split_param(char *s)
+{
+	lisa_split_force = s && !strcmp(s, "force");
+	return 0;
+}
+early_param("lisa_split", lisa_split_param);
+
+static void free_run(void *p, unsigned long n)
+{
+	unsigned long i;
+
+	for (i = 0; i < n; i++)
+		__free_page(virt_to_page(p + i * PAGE_SIZE));
+}
+
+void *lisa_take_runs(unsigned long n, unsigned long k, bool split, struct vm_region *r)
+{
+	unsigned long seg = SZ_128K >> PAGE_SHIFT, hi, lo;
+	void *a, *b;
+
+	r->lisa_split = r->lisa_phys2 = 0;
+	split = split && n >= 2 && lisa_windows_on();
+	if (!(split && lisa_split_force && !k)) {
+		a = alloc_pages_run(n);
+		if (a || !split)
+			return a;
+	}
+	if (k) {
+		if (k >= n || k > seg)
+			return NULL;
+		hi = lo = k;
+	} else {
+		hi = min(n - 1, seg);
+		if (lisa_split_force)
+			hi = min(hi, (n + 1) / 2);
+		lo = 1;
+	}
+	for (k = hi; k >= lo; k--) {
+		a = alloc_pages_run(k);
+		if (!a)
+			continue;
+		if ((unsigned long)a < SZ_128K - (k << PAGE_SHIFT)) {
+			free_run(a, k);
+			continue;
+		}
+		b = alloc_pages_run(n - k);
+		if (b) {
+			r->lisa_split = k << PAGE_SHIFT;
+			r->lisa_phys2 = (unsigned long)b;
+			lisa_splits++;
+			return a;
+		}
+		free_run(a, k);
+	}
+	return NULL;
+}
+
+void *lisa_alloc_run(unsigned long nr)
+{
+	void *p = alloc_pages_run(nr);
+
+	if (p)
+		return p;
+	down_write(&nommu_region_sem);
+	p = lisa_get_run(nr, current->mm);
+	up_write(&nommu_region_sem);
+	return p;
+}
+#endif

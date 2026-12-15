@@ -283,7 +283,18 @@ void *fixup_red_left(struct kmem_cache *s, void *p)
  * sort the partial list by the number of objects in use.
  */
 #define MAX_PARTIAL 10
+#elif defined(CONFIG_NUGGET) && !defined(CONFIG_LISA)
+/*
+ * Mac Plus: keep a cache's last slab when it empties (the free path counts
+ * the slab itself among the partial ones, hence 2). With none kept, steady
+ * traffic (Nano-X over a Unix socket) allocates, builds and frees a slab
+ * for every message, which costs more than the drawing on a 68000.
+ */
+#define MIN_PARTIAL 2
+#define MAX_PARTIAL 2
 #else
+/* (the Lisa too: its desktop's messages are pipes, the page allocator's, so
+ * an emptied slab goes back at once: the 8 KB cache's kept two pages) */
 #define MIN_PARTIAL 0
 #define MAX_PARTIAL 0
 #endif

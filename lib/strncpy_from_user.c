@@ -144,6 +144,13 @@ long strncpy_from_user(char *dst, const char __user *src, long count)
 		 */
 		if (max > count)
 			max = count;
+#ifdef CONFIG_LISA
+		/* only as far as the program's memory goes (access_ok would
+		 * refuse the whole count near a window's end) */
+		max = min(max, lisa_user_room(src_addr));
+		if (!max)
+			return -EFAULT;
+#endif
 
 		if (user_read_access_begin(src, max)) {
 			retval = do_strncpy_from_user(dst, src, count, max);

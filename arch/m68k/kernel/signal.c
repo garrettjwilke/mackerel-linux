@@ -50,6 +50,9 @@
 #include <asm/traps.h>
 #include <asm/ucontext.h>
 #include <asm/cacheflush.h>
+#ifdef CONFIG_LISA
+#include <asm/lisa_mmu.h>
+#endif
 
 #include "signal.h"
 
@@ -905,8 +908,9 @@ static int setup_frame(struct ksignal *ksig, sigset_t *set,
 	setup_sigcontext(&context, regs, set->sig[0]);
 	err |= copy_to_user (&frame->sc, &context, sizeof(context));
 
-	/* Set up to return from userspace.  */
-#ifdef CONFIG_MMU
+	/* Set up to return from userspace (on the Lisa too, with no MMU of
+	 * Linux's: its user programs can't reach the kernel's code). */
+#if defined(CONFIG_MMU) || defined(CONFIG_LISA)
 	err |= __put_user(frame->retcode, &frame->pretcode);
 	/* moveq #,d0; trap #0 */
 	err |= __put_user(0x70004e40 + (__NR_sigreturn << 16),
@@ -977,8 +981,9 @@ static int setup_rt_frame(struct ksignal *ksig, sigset_t *set,
 	err |= rt_setup_ucontext(&frame->uc, regs);
 	err |= copy_to_user (&frame->uc.uc_sigmask, set, sizeof(*set));
 
-	/* Set up to return from userspace.  */
-#ifdef CONFIG_MMU
+	/* Set up to return from userspace (on the Lisa too, with no MMU of
+	 * Linux's: its user programs can't reach the kernel's code). */
+#if defined(CONFIG_MMU) || defined(CONFIG_LISA)
 	err |= __put_user(frame->retcode, &frame->pretcode);
 #ifdef __mcoldfire__
 	/* movel #__NR_rt_sigreturn,d0; trap #0 */
@@ -1113,6 +1118,11 @@ static void do_signal(struct pt_regs *regs)
 
 asmlinkage void do_notify_resume(struct pt_regs *regs)
 {
+#ifdef CONFIG_LISA
+	/* swapped out (arch/m68k/68000/lisa/swap.c): its memory back first */
+	if (test_thread_flag(TIF_NOTIFY_RESUME))
+		lisa_swap_in_return();
+#endif
 	if (test_thread_flag(TIF_NOTIFY_SIGNAL) ||
 	    test_thread_flag(TIF_SIGPENDING))
 		do_signal(regs);

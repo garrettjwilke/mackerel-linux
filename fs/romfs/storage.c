@@ -17,15 +17,47 @@
 #ifdef CONFIG_ROMFS_ON_MTD
 #define ROMFS_MTD_READ(sb, ...) mtd_read((sb)->s_mtd, ##__VA_ARGS__)
 
+#ifdef CONFIG_NUGGET
+/*
+ * The Mac Plus: the root romfs is in RAM (the uclinux MTD map), so where
+ * the MTD lets it be pointed at, read it there -- not a header, a name's
+ * length and the name through the MTD layers for each directory entry,
+ * which made listing a folder take 4 ms an entry on the 68000.
+ */
+static const u_char *romfs_mtd_direct(struct super_block *sb)
+{
+	static struct mtd_info *mtd;
+	static const u_char *base;
+	size_t len;
+	void *virt;
+
+	if (mtd != sb->s_mtd) {
+		base = NULL;
+		if (!mtd_point(sb->s_mtd, 0, sb->s_mtd->size, &len, &virt, NULL) &&
+		    len == sb->s_mtd->size)
+			base = virt;
+		mtd = sb->s_mtd;
+	}
+	return base;
+}
+#else
+#define romfs_mtd_direct(sb)	((const u_char *)NULL)
+#endif
+
 /*
  * read data from an romfs image on an MTD device
  */
 static int romfs_mtd_read(struct super_block *sb, unsigned long pos,
 			  void *buf, size_t buflen)
 {
+	const u_char *direct = romfs_mtd_direct(sb);
 	size_t rlen;
 	int ret;
 
+	if (direct) {
+		memcpy(buf, direct + pos, buflen);
+		return 0;
+	}
 	ret = ROMFS_MTD_READ(sb, pos, buflen, &rlen, buf);
 	return (ret < 0 || rlen != buflen) ? -EIO : 0;
 }
@@ -42,6 +74,8 @@ static ssize_t romfs_mtd_strnlen(struct super_block *sb,
 	size_t len;
 	int ret;
 
+	if (romfs_mtd_direct(sb))
+		return strnlen((const char *)romfs_mtd_direct(sb) + pos, maxlen);
 	/* scan the string up to 16 bytes at a time */
 	while (maxlen > 0) {
 		segment = min_t(size_t, maxlen, 16);
@@ -66,9 +100,13 @@ static ssize_t romfs_mtd_strnlen(struct super_block *sb,
 static int romfs_mtd_strcmp(struct super_block *sb, unsigned long pos,
 			    const char *str, size_t size)
 {
+	const u_char *direct = romfs_mtd_direct(sb);
 	u_char buf[17];
 	size_t len, segment;
 	int ret;
+
+	if (direct)
+		return !memcmp(direct + pos, str, size) && !direct[pos + size];
 
 	/* scan the string up to 16 bytes at a time, and attempt to grab the
 	 * trailing NUL whilst we're at it */
@@ -229,6 +267,23 @@ int romfs_dev_read(struct super_block *sb, unsigned long pos,
 		return romfs_blk_read(sb, pos, buf, buflen);
 #endif
 	return -EIO;
+}
+
+/*
+ * Where pos..pos+len of the image is in memory, when it's held there (the
+ * Mac Plus's root, in RAM): NULL if it isn't, or that's past its end.
+ */
+const char *romfs_dev_direct(struct super_block *sb, unsigned long pos, size_t len)
+{
+	size_t limit = romfs_maxsize(sb);
+
+	if (pos >= limit || len > limit - pos)
+		return NULL;
+#ifdef CONFIG_ROMFS_ON_MTD
+	if (sb->s_mtd && romfs_mtd_direct(sb))
+		return (const char *)romfs_mtd_direct(sb) + pos;
+#endif
+	return NULL;
 }
 
 /*

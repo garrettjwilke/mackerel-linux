@@ -3967,7 +3967,11 @@ int __init vty_init(const struct file_operations *console_fops)
 	vcs_init();
 
 	console_driver = tty_alloc_driver(MAX_NR_CONSOLES, TTY_DRIVER_REAL_RAW |
-			TTY_DRIVER_RESET_TERMIOS);
+			TTY_DRIVER_RESET_TERMIOS
+#ifdef CONFIG_NUGGET
+			| TTY_DRIVER_DYNAMIC_DEV	/* (devices: below) */
+#endif
+			);
 	if (IS_ERR(console_driver))
 		panic("Couldn't allocate console driver\n");
 
@@ -3982,6 +3986,19 @@ int __init vty_init(const struct file_operations *console_fops)
 	tty_set_operations(console_driver, &con_ops);
 	if (tty_register_driver(console_driver))
 		panic("Couldn't register console driver\n");
+#ifdef CONFIG_NUGGET
+	/*
+	 * Mac Plus: /dev/tty1 and tty2, not all 63 -- each a device, its
+	 * name and a devtmpfs inode and dentry, ~1 KB of ~1 MB, for consoles
+	 * nothing opens.
+	 */
+	{
+		int i;
+
+		for (i = 0; i < 2; i++)
+			tty_register_device(console_driver, i, NULL);
+	}
+#endif
 	kbd_init();
 	console_map_init();
 	return 0;

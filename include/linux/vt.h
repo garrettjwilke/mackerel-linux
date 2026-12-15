@@ -4,6 +4,12 @@
 
 #include <uapi/linux/vt.h>
 
+#ifdef CONFIG_NUGGET
+/* tiny machines: 8 virtual consoles, not 63 (per-console tables) */
+#undef MAX_NR_CONSOLES
+#define MAX_NR_CONSOLES	8
+#endif
+
 
 /* Virtual Terminal events. */
 #define VT_ALLOCATE		0x0001 /* Console got allocated */

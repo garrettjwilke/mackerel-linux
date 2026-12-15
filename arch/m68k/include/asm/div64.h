@@ -3,6 +3,17 @@
 #define _M68K_DIV64_H
 
 #ifdef CONFIG_CPU_HAS_NO_MULDIV64
+#include <linux/types.h>
+
+#ifdef CONFIG_M68000
+#include <linux/compiler.h>
+#include <asm/mul68000.h>
+#endif
+
+/* a 68000 version, quick for 16-bit divisors (arch/m68k/lib/div64.c) */
+extern uint32_t __div64_32(uint64_t *dividend, uint32_t divisor);
+#define __div64_32 __div64_32
+
 #include <asm-generic/div64.h>
 #else
 
