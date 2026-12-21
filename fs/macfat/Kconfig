@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0
+config MACPLUS_FATFS
+	bool "Mac Plus/SE lightweight FAT16/FAT32 filesystem over SCSI (no block layer)"
+	depends on MACPLUS
+	select MACPLUS_SCSI
+	help
+	  A minimal FAT16/FAT32 VFS filesystem (type "macfat") using ChaN's
+	  FatFs directly over the Mac Plus/SE polled NCR 5380 SCSI driver,
+	  without requiring CONFIG_BLOCK. Allows mounting a second SCSI disk
+	  (such as a FAT32 .hda image on BlueSCSI) at /mnt for normal POSIX
+	  file read/write access within 4 MB RAM.

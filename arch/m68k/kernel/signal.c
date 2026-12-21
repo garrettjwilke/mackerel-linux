@@ -201,11 +201,16 @@ static inline int frame_extra_sizes(int f)
 
 static inline void adjustformat(struct pt_regs *regs)
 {
+#ifdef CONFIG_MACPLUS_RADIUS16
+	/* MC68020 four-word stack frame is Format 0x0 (0x4 is a Format Error). */
+	regs->format = 0x0;
+#else
 	/*
 	 * set format byte to make stack appear modulo 4, which it will
 	 * be when doing the rte
 	 */
 	regs->format = 0x4;
+#endif
 }
 
 static inline void save_a5_state(struct sigcontext *sc, struct pt_regs *regs)
@@ -215,6 +220,9 @@ static inline void save_a5_state(struct sigcontext *sc, struct pt_regs *regs)
 
 static inline void push_cache(unsigned long vaddr)
 {
+#ifdef CONFIG_MACPLUS_RADIUS16
+	flush_icache_range(vaddr, vaddr + 8);
+#endif
 }
 
 #endif /* CONFIG_MMU */

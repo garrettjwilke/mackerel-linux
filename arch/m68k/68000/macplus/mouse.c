@@ -44,6 +44,7 @@ s16 macplus_mouse_dx, macplus_mouse_dy;	/* steps not yet reported */
 static bool mouse_down;
 bool macplus_dcd[2];			/* X1 and Y1 as last seen (0 or 1) */
 static struct macplus_cursor kcur;
+static s16 mouse_speed_rem_x, mouse_speed_rem_y;	/* (percent's fraction) */
 
 /* Nano-X's acceleration: steps beyond thresh count scale times */
 static int accel(int d)
@@ -55,6 +56,18 @@ static int accel(int d)
 	return d < 0 ? -a : a;
 }
 
+/* the pointer's speed, as a percent of the normal (keeps the fraction
+ * between reports, so a slow pointer still moves) */
+static int speed_scale(int d, s16 *rem)
+{
+	int speed = kcur.speed > 0 ? kcur.speed : 100;
+	int v = d * speed + *rem;
+	int q = v / 100;
+
+	*rem = v - q * 100;
+	return q;
+}
+
 /* the steps move the cursor, which is redrawn unless the server is drawing */
 static void kcursor_vbl(int dx, int dy)
 {
@@ -63,7 +76,8 @@ static void kcursor_vbl(int dx, int dy)
 	if (!c->on)
 		return;
 	if (dx || dy) {
-		int x = c->x + accel(dx), y = c->y + accel(dy);
+		int x = c->x + speed_scale(accel(dx), &mouse_speed_rem_x);
+		int y = c->y + speed_scale(accel(dy), &mouse_speed_rem_y);
 
 		c->x = clamp(x, (int)c->minx, (int)c->maxx);
 		c->y = clamp(y, (int)c->miny, (int)c->maxy);
@@ -182,7 +196,11 @@ void macplus_mouse_vbl(void)
 						 * SCC's interrupts anyway) */
 
 		if (!(++poll & 3) && !macplus_adb)
+#ifdef CONFIG_SERIAL_MACPLUS_SCC
 			macplus_scc_mouse_poll();	/* catch a stuck DCD latch */
+#else
+			(void)0;
+#endif
 	}
 	sr = macplus_hard_irq_save();		/* the SCC handler adds to these */
 	dx = macplus_mouse_dx;
@@ -255,7 +273,11 @@ static int mouse_open(struct input_dev *dev)
 	macplus_hard_irq_restore(sr);
 	mouse_down = macplus_adb ? adb_down : !(VIA_ORB & PB_BUTTON);
 	if (!macplus_adb)		/* (ADB's: the moves come by the VIA) */
+#ifdef CONFIG_SERIAL_MACPLUS_SCC
 		macplus_scc_mouse(true, &macplus_dcd[0], &macplus_dcd[1]);
+#else
+		(void)0;
+#endif
 	VIA_IFR = VIA_INT_CA1;
 	VIA_IER = VIA_IER_SET | VIA_INT_CA1;
 	return 0;
@@ -266,7 +288,11 @@ static void mouse_close(struct input_dev *dev)
 	VIA_IER = VIA_INT_CA1;
 	VIA_IFR = VIA_INT_CA1;
 	if (!macplus_adb)
+#ifdef CONFIG_SERIAL_MACPLUS_SCC
 		macplus_scc_mouse(false, NULL, NULL);
+#else
+		(void)0;
+#endif
 }
 
 #if KCURSOR

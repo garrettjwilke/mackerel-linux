@@ -37,6 +37,9 @@
 #ifdef CONFIG_MACPLUS
 #include <asm/macplus.h>
 #endif
+#ifdef CONFIG_MACPLUS_RADIUS16
+#include <asm/radius.h>
+#endif
 #include <asm/bootinfo.h>
 #include <asm/irq.h>
 #include <asm/machdep.h>
@@ -79,7 +82,11 @@ void (*mach_halt)(void);
  * headers. We default to the standard 68000 value here.
  */
 #ifndef CPU_INSTR_PER_JIFFY
+#ifdef CONFIG_MACPLUS_RADIUS16
+#define	CPU_INSTR_PER_JIFFY	8
+#else
 #define	CPU_INSTR_PER_JIFFY	16
+#endif
 #endif
 
 void __init setup_arch(char **cmdline_p)
@@ -181,9 +188,15 @@ static int show_cpuinfo(struct seq_file *m, void *v)
 	char *cpu, *mmu, *fpu;
 	u_long clockfreq;
 
+#ifdef CONFIG_MACPLUS_RADIUS16
+	cpu = radius_present ? "MC68020 (Radius Accelerator 16)" : "MC68020";
+	mmu = "none";
+	fpu = radius_has_fpu ? "MC68881" : "none";
+#else
 	cpu = CPU_NAME;
 	mmu = "none";
 	fpu = "none";
+#endif
 	clockfreq = (loops_per_jiffy * HZ) * CPU_INSTR_PER_JIFFY;
 
 	seq_printf(m, "CPU:\t\t%s\n"

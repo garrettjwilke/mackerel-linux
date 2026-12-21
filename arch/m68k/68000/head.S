@@ -81,6 +81,10 @@ _start:
 #endif /* CONFIG_PILOT */
 
 	movew	#0x2700, %sr			/* disable all interrupts */
+#ifdef CONFIG_MACPLUS_RADIUS16
+	moveq	#0, %d0
+	movec	%d0, %vbr			/* ensure vectors at 0x000000 */
+#endif
 
 /*****************************************************************************
  * Setup PLL and wait for it to settle (in 68x328 cpu's).
@@ -261,6 +265,11 @@ _clear_bss:
  *****************************************************************************/
 	lea	init_thread_union,%a0
 	lea	THREAD_SIZE(%a0),%sp
+#ifdef CONFIG_MACPLUS_RADIUS16
+	movec	%cacr, %d0
+	oril	#0x0008, %d0			/* clear 68020 I-cache */
+	movec	%d0, %cacr
+#endif
 	jsr	start_kernel			/* start Linux kernel */
 _exit:
 	jmp	_exit				/* should never get here */

@@ -18,6 +18,8 @@
 #include <linux/input.h>
 #include <linux/timer.h>
 #include <linux/jiffies.h>
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
 #include <linux/delay.h>
 #include <asm/macplus.h>
 
@@ -407,6 +409,11 @@ static u8 adb_sent;			/* the command being sent */
 static u8 adb_last_cmd;			/* the last one the transceiver took */
 static u8 adb_last_talk;		/* ... of them, the last Talk */
 static u8 adb_poll_cmd = ADB_TALK0(2);	/* ... and Talk Register 0 */
+static unsigned long adb_last_irq_jiffies;
+static unsigned long adb_stat_irqs, adb_stat_mouse, adb_stat_kbd;
+static unsigned long adb_stat_coll, adb_stat_tmo, adb_stat_srq;
+static unsigned long adb_stat_polls, adb_stat_stucks;
+static int adb_stat_max_d;
 
 static void adb_start(u8 cmd)
 {
@@ -438,6 +445,7 @@ static void adb_deliver(void)
 	int i;
 
 	if (a == 2 && kbd_dev) {
+		adb_stat_kbd++;
 		for (i = 1; i < adb_len && i < 3; i++) {
 			u8 b = adb_reply[i];
 
@@ -447,7 +455,11 @@ static void adb_deliver(void)
 		}
 	} else if (a == 3 && adb_len >= 3) {
 		int dy = (s8)(adb_reply[1] << 1) >> 1, dx = (s8)(adb_reply[2] << 1) >> 1;
+		int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
 
+		adb_stat_mouse++;
+		if (adx > adb_stat_max_d) adb_stat_max_d = adx;
+		if (ady > adb_stat_max_d) adb_stat_max_d = ady;
 		macplus_mouse_adb(dx, dy, !(adb_reply[1] & 0x80));
 	}
 }
@@ -456,6 +468,9 @@ static void adb_deliver(void)
 void macplus_adb_interrupt(void)
 {
 	u8 status = VIA_ORB & (ADB_ST_MASK | ADB_CTLR_IRQ), x;
+
+	adb_stat_irqs++;
+	adb_last_irq_jiffies = jiffies;
 
 	switch (adb_state) {
 	case ADB_IDLE:
@@ -477,9 +492,12 @@ void macplus_adb_interrupt(void)
 			adb_last_talk = adb_sent;
 			adb_poll_cmd = adb_sent;
 			adb_reply[0] = adb_sent;
-		} else		/* (/INT asserted: an autopoll reply came first --
-				 * its first byte lost, the shift register out) */
+		} else {	/* (/INT asserted: autopoll collision -- discard mouse only; never drop keys) */
+			adb_stat_coll++;
 			adb_reply[0] = adb_last_talk;
+			if ((adb_last_talk >> 4) != 2)
+				adb_timeout = true;
+		}
 		adb_state = ADB_READING;
 		adb_len = 1;
 		VIA_ACR &= ~ACR_SR_OUT;
@@ -493,8 +511,10 @@ void macplus_adb_interrupt(void)
 		x = VIA_SR;
 		if (!(status & ADB_CTLR_IRQ)) {
 			if (status == ADB_ST_EVEN && adb_len == 1) {
+				adb_stat_tmo++;
 				adb_timeout = true;
 			} else if (status == ADB_ST_ODD && adb_len == 2) {
+				adb_stat_srq++;
 				adb_srq = true;
 			} else {		/* (the end of the reply) */
 				adb_state = ADB_IDLE;
@@ -533,12 +553,61 @@ void macplus_adb_interrupt(void)
 void macplus_adb_poll(void)
 {
 	static u8 turn;
+	unsigned long idle_ticks = jiffies - adb_last_irq_jiffies;
 
-	if (!macplus_adb || adb_state != ADB_IDLE)
+	if (!macplus_adb)
 		return;
+	/* Watchdog: recover if an ADB transfer ever stalls for >500ms */
+	if (adb_state != ADB_IDLE) {
+		if (idle_ticks >= HZ / 2) {
+			adb_stat_stucks++;
+			adb_state = ADB_IDLE;
+			VIA_ACR &= ~ACR_SR_OUT;
+			(void)VIA_SR;
+			VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
+			adb_last_irq_jiffies = jiffies;
+		}
+		return;
+	}
+	/* Do not interrupt active hardware autopoll; only kick if bus is quiet */
+	if (idle_ticks < 3)
+		return;
+	if ((VIA_IFR & VIA_INT_SR) || !(VIA_ORB & ADB_CTLR_IRQ))
+		return;
+	adb_stat_polls++;
+	adb_last_irq_jiffies = jiffies;
 	turn ^= 1;
 	adb_start(ADB_TALK0(turn ? 3 : 2));
 }
+
+#ifdef CONFIG_PROC_FS
+static int adb_proc_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "irqs:       %lu\n"
+		      "mouse_pkts: %lu\n"
+		      "kbd_pkts:   %lu\n"
+		      "collisions: %lu\n"
+		      "timeouts:   %lu\n"
+		      "srqs:       %lu\n"
+		      "polls:      %lu\n"
+		      "stucks:     %lu\n"
+		      "max_delta:  %d\n"
+		      "state:      %d (last_talk=0x%02x)\n",
+		      adb_stat_irqs, adb_stat_mouse, adb_stat_kbd,
+		      adb_stat_coll, adb_stat_tmo, adb_stat_srq,
+		      adb_stat_polls, adb_stat_stucks, adb_stat_max_d,
+		      (int)adb_state, adb_last_talk);
+	return 0;
+}
+
+static int __init adb_proc_init(void)
+{
+	if (macplus_adb)
+		proc_create_single("adb", 0444, NULL, adb_proc_show);
+	return 0;
+}
+late_initcall(adb_proc_init);
+#endif
 
 static void __init adb_init(void)
 {

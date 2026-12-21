@@ -22,6 +22,9 @@
 #include <asm/machdep.h>
 #include <asm/irq_regs.h>
 #include <asm/macplus.h>
+#ifdef CONFIG_MACPLUS_RADIUS16
+#include <asm/radius.h>
+#endif
 
 extern void legacy_timer_tick(unsigned long ticks);
 extern void macplus_early_traps(void);
@@ -232,14 +235,14 @@ static irqreturn_t macplus_via_isr(int irq, void *dev_id)
 			VIA_T1LH = (T1_LATCH_OF(t1_latched) >> 8) & 0xff;
 		}
 	}
-	if (IS_ENABLED(CONFIG_INPUT) && macplus_adb && (ifr & (VIA_INT_T1 | VIA_INT_CA1)))
-		macplus_adb_poll();
 	if (IS_ENABLED(CONFIG_INPUT) && (ifr & VIA_INT_SR)) {
 		if (macplus_adb)
 			macplus_adb_interrupt();	/* (the SE, the Classic) */
 		else
 			macplus_kbd_interrupt();	/* SR access clears the flag */
 	}
+	if (IS_ENABLED(CONFIG_INPUT) && macplus_adb && (ifr & (VIA_INT_T1 | VIA_INT_CA1)))
+		macplus_adb_poll();
 	if (IS_ENABLED(CONFIG_INPUT) && (ifr & VIA_INT_T2))
 		macplus_kbd_t2();		/* (the keyboard's turnaround) */
 	if (IS_ENABLED(CONFIG_MACPLUS_PROF) && (ifr & (VIA_INT_T1 | VIA_INT_CA1)))
@@ -297,6 +300,9 @@ static struct console macplus_early_console = {
 static void macplus_reset(void)
 {
 	local_irq_disable();
+#ifdef CONFIG_MACPLUS_RADIUS16
+	radius_prepare_reset();
+#endif
 	/*
 	 * RESET turns the ROM overlay back on, so RAM at our PC disappears.
 	 * The 68000 has already prefetched the jmp, so it still runs. (The
@@ -540,8 +546,14 @@ void __init config_BSP(char *command, int len)
 		u16 rom = *(volatile u16 *)0x400008;
 
 		macplus_adb = rom != 0x0075;
+#ifdef CONFIG_MACPLUS_RADIUS16
+		pr_info("Apple Macintosh %s (ROM %04x), 68020 (Radius Accelerator 16) without MMU\n",
+			macplus_adb ? "SE or Classic" : "Plus", rom);
+		radius_init();
+#else
 		pr_info("Apple Macintosh %s (ROM %04x), 68000 without MMU\n",
 			macplus_adb ? "SE or Classic" : "Plus", rom);
+#endif
 	}
 	pr_info("macplus: serial time constant %u (%u ticks)\n",
 		macplus_scc_tc, macplus_scc_ticks);

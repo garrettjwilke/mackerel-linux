@@ -41,6 +41,9 @@
 #include <uapi/linux/fd.h>
 #include <uapi/linux/cdrom.h>
 #include <asm/macplus.h>
+#ifdef CONFIG_MACPLUS_RADIUS16
+#include <asm/radius.h>
+#endif
 #include <asm/macplus_scsi.h>
 #ifdef CONFIG_MACPLUS_HDROOT
 #include <linux/mtd/mtd.h>
@@ -564,8 +567,17 @@ static int read_sectors(int unit, int track, int side, u16 want, u8 *buf)
 		iwm(Q6L);
 		sr = macplus_hard_irq_save();
 		mark = macplus_tick_mark();
+#ifdef CONFIG_MACPLUS_RADIUS16
+		{
+			unsigned long cstate = radius_cache_suspend();
+			r = macplus_iwm_read_track(slots, slotof, hweight16(todo),
+						   2 * ns + 4, &bytes);
+			radius_cache_resume(cstate);
+		}
+#else
 		r = macplus_iwm_read_track(slots, slotof, hweight16(todo),
 					   2 * ns + 4, &bytes);
+#endif
 		macplus_tick_catchup(mark, (unsigned long)bytes * BYTE_VIA_TICKS);
 		macplus_hard_irq_restore(sr);
 		if (r == 2)
@@ -711,16 +723,35 @@ static int write_trackside(int unit, u16 lost)
 		/* in two halves: MAME mangles a single write longer than a turn */
 		sr = macplus_hard_irq_save();
 		mark = macplus_tick_mark();
+#ifdef CONFIG_MACPLUS_RADIUS16
+		{
+			unsigned long cstate = radius_cache_suspend();
+			w = macplus_iwm_write_raw(sync_group, ERASE_LEN(c_track) / 2,
+						  sizeof(sync_group)) ||
+			    macplus_iwm_write_raw(sync_group, ERASE_LEN(c_track) / 2,
+						  sizeof(sync_group));
+			radius_cache_resume(cstate);
+		}
+#else
 		w = macplus_iwm_write_raw(sync_group, ERASE_LEN(c_track) / 2,
 					  sizeof(sync_group)) ||
 		    macplus_iwm_write_raw(sync_group, ERASE_LEN(c_track) / 2,
 					  sizeof(sync_group));
+#endif
 		macplus_tick_catchup(mark, ERASE_LEN(c_track) * BYTE_VIA_TICKS);
 		macplus_hard_irq_restore(sr);
 		if (!w) {
 			sr = macplus_hard_irq_save();
 			mark = macplus_tick_mark();
+#ifdef CONFIG_MACPLUS_RADIUS16
+			{
+				unsigned long cstate = radius_cache_suspend();
+				w = macplus_iwm_write_raw(wbuf, p - wbuf, p - wbuf);
+				radius_cache_resume(cstate);
+			}
+#else
 			w = macplus_iwm_write_raw(wbuf, p - wbuf, p - wbuf);
+#endif
 			macplus_tick_catchup(mark, (p - wbuf) * BYTE_VIA_TICKS);
 			macplus_hard_irq_restore(sr);
 		}
@@ -1625,16 +1656,21 @@ out:
 #endif
 }
 
-static int scsi_rw(bool write, u32 block, int n)
+static int scsi_rw_buf(bool write, u32 block, int n, u8 *buf)
 {
-	int r = scsi_cmd10(write, hd.base + block, n, hd.buf);
+	int r = scsi_cmd10(write, hd.base + block, n, buf);
 
 	if (r)
-		r = scsi_cmd10(write, hd.base + block, n, hd.buf);
+		r = scsi_cmd10(write, hd.base + block, n, buf);
 	if (r)
 		pr_err("hd0: SCSI %s of block %u: error\n",
 		       write ? "write" : "read", block);
 	return r;
+}
+
+static int scsi_rw(bool write, u32 block, int n)
+{
+	return scsi_rw_buf(write, block, n, hd.buf);
 }
 
 static ssize_t hd_rw(struct file *f, char __user *ubuf, size_t count,
@@ -1910,6 +1946,13 @@ static const u8 *hdroot_chunk(u32 block)	/* (its first block: HDC_BLOCKS-aligned
 			old = i;
 	}
 	hdc[old].block = ~0U;		/* (its contents about to go) */
+	if (hd.scsi >= 0 && hdc[old].data) {
+		if (scsi_rw_buf(false, block, HDC_BLOCKS, hdc[old].data))
+			return NULL;
+		hdc[old].block = block;
+		hdc[old].used = ++hdc_clock;
+		return hdc[old].data;
+	}
 	if (hd_rd(block, HDC_BLOCKS))
 		return NULL;
 	if (!hdc[old].data)		/* (no room for the cache: hd.buf itself) */
@@ -1931,20 +1974,46 @@ static int hdroot_read(struct mtd_info *mtd, loff_t from, size_t len, size_t *re
 		hd_select();
 	while (len) {
 		u32 pos = hdroot_off + (u32)from;
-		u32 block = (pos >> 9) & ~(HDC_BLOCKS - 1);
-		unsigned int off = pos - block * 512;
-		size_t l = min_t(size_t, len, HDC_BLOCKS * 512 - off);
-		const u8 *d = hdroot_chunk(block);
 
-		if (!d) {
-			r = -EIO;
-			break;
+		/*
+		 * Large sequential SCSI reads (e.g. binfmt_flat loading
+		 * nugdesk/busybox): bypass the 8 KB metadata cache and read
+		 * up to 64 KB straight into buf with zero memcpy.
+		 */
+		if (hd.scsi >= 0 && !(pos & 511) && len >= HDC_BLOCKS * 512) {
+			int n = min_t(size_t, len >> 9, 128);
+			size_t l = (size_t)n << 9;
+
+			if (scsi_rw_buf(false, pos >> 9, n, buf)) {
+				r = -EIO;
+				break;
+			}
+			buf += l;
+			from += l;
+			len -= l;
+			*retlen += l;
+			continue;
 		}
-		memcpy(buf, d + off, l);
-		buf += l;
-		from += l;
-		len -= l;
-		*retlen += l;
+		{
+			u32 block = (pos >> 9) & ~(HDC_BLOCKS - 1);
+			unsigned int off = pos - block * 512;
+			size_t l = min_t(size_t, len, HDC_BLOCKS * 512 - off);
+			const u8 *d;
+
+			/* Align pos to 512 bytes if a large SCSI read follows */
+			if (hd.scsi >= 0 && (pos & 511) && len >= HDC_BLOCKS * 512)
+				l = min_t(size_t, l, 512 - (pos & 511));
+			d = hdroot_chunk(block);
+			if (!d) {
+				r = -EIO;
+				break;
+			}
+			memcpy(buf, d + off, l);
+			buf += l;
+			from += l;
+			len -= l;
+			*retlen += l;
+		}
 	}
 	if (hd_dcd())
 		hd_deselect();

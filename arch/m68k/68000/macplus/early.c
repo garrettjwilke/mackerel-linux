@@ -11,7 +11,12 @@
  * enough that one nop is plenty, but keep it explicit. */
 static inline void scc_delay(void)
 {
+#ifdef CONFIG_MACPLUS_RADIUS16
+	/* Bus-paced delay via motherboard VIA read (>1.1 us for 8530 PCLK recovery) */
+	(void)VIA_IFR;
+#else
 	__asm__ __volatile__("nop");
+#endif
 }
 
 static void scc_a_write(u8 reg, u8 val)
@@ -238,9 +243,11 @@ void __init macplus_screen_console_start(void)
 {
 	scr_active = true;
 	memset(scr_fb(), 0, MACPLUS_SCREEN_BYTES);	/* white */
+#ifndef CONFIG_MACPLUS_RADIUS16
 	/* The Nugget Linux banner first, then the log replayed below it. */
 	scr_write(NULL, nugget_logo, sizeof(nugget_logo) - 1);
 	scr_newline();
+#endif
 	register_console(&macplus_screen_console);
 }
 #else

@@ -7,6 +7,9 @@
  */
 #include <linux/mm.h>
 #include <asm/mcfsim.h>
+#ifdef CONFIG_MACPLUS_RADIUS16
+#include <asm/radius.h>
+#endif
 
 #define flush_cache_all()			__flush_cache_all()
 #define flush_dcache_range(start, len)		__flush_dcache_all()
@@ -16,7 +19,9 @@ void mcf_cache_push(void);
 
 static inline void __clear_cache_all(void)
 {
-#ifdef CACHE_INVALIDATE
+#ifdef CONFIG_MACPLUS_RADIUS16
+	radius_icache_flush();
+#elif defined(CACHE_INVALIDATE)
 	__asm__ __volatile__ (
 		"movec	%0, %%CACR\n\t"
 		"nop\n\t"
@@ -39,7 +44,9 @@ static inline void __flush_cache_all(void)
  */
 static inline void __flush_icache_all(void)
 {
-#ifdef CACHE_INVALIDATEI
+#ifdef CONFIG_MACPLUS_RADIUS16
+	radius_icache_flush();
+#elif defined(CACHE_INVALIDATEI)
 	__asm__ __volatile__ (
 		"movec	%0, %%CACR\n\t"
 		"nop\n\t"

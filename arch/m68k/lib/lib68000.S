@@ -44,6 +44,22 @@
  */
 	.globl	FN(__muldi3)
 FN(__muldi3):
+#ifdef __mc68020__
+	/* 68020: hardware 32x32->64 mulu.l (args after push: 8=uh, 12=ul, 16=vh, 20=vl) */
+	move.l	%d2,-(%sp)
+	move.l	12(%sp),%d1		/* ul */
+	mulu.l	20(%sp),%d0:%d1		/* d0:d1 = (u64)ul * (u64)vl */
+	move.l	16(%sp),%d2		/* vh */
+	jeq	1f
+	mulu.l	12(%sp),%d2		/* d2 = vh * ul (low 32) */
+	add.l	%d2,%d0
+1:	move.l	8(%sp),%d2		/* uh */
+	jeq	2f
+	mulu.l	20(%sp),%d2		/* d2 = uh * vl (low 32) */
+	add.l	%d2,%d0
+2:	move.l	(%sp)+,%d2
+	rts
+#else
 	movem.l	%d2-%d5,-(%sp)		/* (the arguments now from 20(sp)) */
 	move.l	24(%sp),%d2		/* ul */
 	move.l	32(%sp),%d3		/* vl */
@@ -97,6 +113,7 @@ FN(__muldi3):
 	add.l	%d4,%d0
 3:	movem.l	(%sp)+,%d2-%d5
 	rts
+#endif
 	EXPORT_SYMBOL(__muldi3)
 
 /*
@@ -198,6 +215,19 @@ FN(memcpy):
 	move.l	12(%sp),%d1
 	cmp.l	#8,%d1
 	jcs	8f			/* (short: bytes) */
+#ifdef __mc68020__
+	/* 68020 allows misaligned accesses: align dest to 4-byte boundary */
+	move.l	%a0,%d0
+	btst	#0,%d0
+	jeq	0f
+	move.b	(%a1)+,(%a0)+
+	subq.l	#1,%d1
+0:	move.l	%a0,%d0
+	btst	#1,%d0
+	jeq	1f
+	move.w	(%a1)+,(%a0)+
+	subq.l	#2,%d1
+#else
 	move.l	%a1,%d0
 	add.l	%a0,%d0
 	btst	#0,%d0
@@ -207,6 +237,7 @@ FN(memcpy):
 	jeq	1f
 	move.b	(%a1)+,(%a0)+		/* (both odd: one byte, then even) */
 	subq.l	#1,%d1
+#endif
 1:	move.l	%d1,%d0
 	lsr.l	#5,%d0			/* 32 bytes a turn */
 	jeq	3f
@@ -268,9 +299,17 @@ FN(memset):
 	jcs	8f			/* (short: bytes) */
 	move.l	%a0,%d1
 	btst	#0,%d1
-	jeq	1f
+	jeq	0f
 	move.b	%d0,(%a0)+		/* (odd: one byte, then even) */
 	subq.l	#1,%a1
+0:
+#ifdef __mc68020__
+	move.l	%a0,%d1
+	btst	#1,%d1
+	jeq	1f
+	move.w	%d0,(%a0)+		/* (68020: align dest to 4-byte boundary) */
+	subq.l	#2,%a1
+#endif
 1:	move.l	%a1,%d1
 	lsr.l	#5,%d1			/* 32 bytes a turn */
 	jeq	3f

@@ -1,4 +1,5 @@
 obj-y += config.o ints.o early.o fault.o
+obj-$(CONFIG_MACPLUS_RADIUS16) += radius.o
 # (sound: the networking kernels; the single disk has no room)
 obj-$(CONFIG_NET) += sound.o sndfill.o
 obj-$(CONFIG_INPUT) += keyboard.o

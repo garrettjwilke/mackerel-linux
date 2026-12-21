@@ -27,6 +27,26 @@ config MACPLUS
 	  MMU. The kernel is loaded by a Mac OS application, takes over the
 	  machine, and uses the modem port (SCC channel A) as its console.
 
+config MACPLUS_RADIUS16
+	bool "Radius Accelerator 16 (MC68020, 32 KB SRAM cache) for Macintosh SE"
+	depends on MACPLUS
+	select NUGGET_LOW_KERNEL
+	help
+	  Build a dedicated MC68020 (-m68020 -msoft-float) kernel for a
+	  Macintosh SE equipped with a Radius Accelerator 16 card (16 MHz
+	  68020, 32 KB external SRAM cache at 0x800000, ROM at 0xC80000,
+	  optional MC68881 FPU). Exposes /proc/radius for status and cache
+	  control. Requires a 68020 CPU; do not use on stock 68000 Macs.
+
+config MACPLUS_RADIUS_TINY
+	bool "Mac Plus/SE aggressive RAM trims (stub unused ethtool & BPF)"
+	depends on MACPLUS
+	help
+	  Stub out unused ethtool ioctl dispatch and BPF socket filter / VM
+	  interpreter entry points so ld --gc-sections eliminates ~100 KB of
+	  unreachable networking code on a 4 MB Mac SE while keeping DaynaPORT
+	  Ethernet, IPv4, TCP, UDP, ICMP, and ARP fully intact.
+
 config MACPLUS_PROF
 	bool "Mac Plus sampling profiler (/proc/pcprof)"
 	depends on MACPLUS && PROC_FS
@@ -47,7 +67,7 @@ config MACPLUS_BOOTLOG
 
 config MACPLUS_MOUSE
 	bool "Mac Plus mouse"
-	depends on MACPLUS && INPUT && SERIAL_MACPLUS_SCC
+	depends on MACPLUS && INPUT
 	default y
 	help
 	  The mouse on the Mac Plus's mouse port, as an input device
@@ -68,6 +88,7 @@ config MACPLUS_HDROOT
 	depends on MACPLUS && MACPLUS_FLOPPY
 	select MACPLUS_SCSI
 	select MTD
+	select NUGGET_LOW_KERNEL
 	help
 	  The hard disk's system: the loader leaves the root's ROMfs on the
 	  disk (an HD20 or a SCSI disk), and floppy.c's hd0root reads it from

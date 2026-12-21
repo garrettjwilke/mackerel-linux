@@ -3652,6 +3652,9 @@ exit_ops_unlock:
 
 int dev_ethtool(struct net *net, struct ifreq *ifr, void __user *useraddr)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return -EOPNOTSUPP;
+#else
 	struct ethtool_devlink_compat *state;
 	u32 ethcmd;
 	int rc;
@@ -3700,7 +3703,9 @@ exit_free:
 		devlink_put(state->devlink);
 	kfree(state);
 	return rc;
+#endif
 }
+
 
 struct ethtool_rx_flow_key {
 	struct flow_dissector_key_basic			basic;

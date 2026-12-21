@@ -117,7 +117,7 @@ int mac_scsi_select(int id)
 	S_WR(W_SER) = 0;
 	S_WR(W_ICR) = ICR_SEL | ICR_DBUS;
 	local_irq_restore(flags);
-	if (mac_scsi_wait(R_CSB, CSB_BSY, CSB_BSY, 250000)) {	/* selection timeout */
+	if (mac_scsi_wait(R_CSB, CSB_BSY, CSB_BSY, 25000)) {	/* selection timeout (25 ms) */
 		mac_scsi_release();
 		mac_scsi_empty |= 1 << id;
 		return -ENODEV;
@@ -188,6 +188,13 @@ static int pdma_wait(void)
 {
 	unsigned long n = 50000;
 
+#ifdef CONFIG_MACPLUS_RADIUS16
+	/* Quick spin before falling back to udelay(1): BlueSCSI asserts DRQ fast */
+	for (int k = 0; k < 8; k++) {
+		if (S_RD(R_BSR) & BSR_DRQ)
+			return 0;
+	}
+#endif
 	while (n--) {
 		u8 csb;
 
@@ -225,6 +232,19 @@ int mac_scsi_pdma(u8 *p, int n, bool out)
 	if (out) {
 		volatile u8 *bsr = &S_RD(R_BSR), *dack = &DACK_WR;
 
+#ifdef CONFIG_MACPLUS_RADIUS16
+		while (n >= 4) {
+			if (unlikely(!(*bsr & BSR_DRQ)) && (err = pdma_wait())) goto stop;
+			*dack = *p++;
+			if (unlikely(!(*bsr & BSR_DRQ)) && (err = pdma_wait())) goto stop;
+			*dack = *p++;
+			if (unlikely(!(*bsr & BSR_DRQ)) && (err = pdma_wait())) goto stop;
+			*dack = *p++;
+			if (unlikely(!(*bsr & BSR_DRQ)) && (err = pdma_wait())) goto stop;
+			*dack = *p++;
+			n -= 4;
+		}
+#endif
 		while (n) {
 			if (!(*bsr & BSR_DRQ)) {
 				err = pdma_wait();
@@ -237,14 +257,66 @@ int mac_scsi_pdma(u8 *p, int n, bool out)
 	} else {
 		volatile u8 *bsr = &S_RD(R_BSR), *dack = &DACK_RD;
 
-		while (n) {
-			if (!(*bsr & BSR_DRQ)) {
-				err = pdma_wait();
-				if (err)
-					goto stop;
+		/*
+		 * 512-byte sector disk reads (hd0root, macfat): handshake DRQ
+		 * once per sector, then burst all 512 bytes in a tight unrolled
+		 * move.b loop (36 bytes: fits in the 68020 I-cache and saves
+		 * ~30 cycles/byte on 68000).
+		 */
+		if (n >= 512 && !(n & 511)) {
+			while (n >= 512) {
+				u32 cnt = 31;	/* 32 x 16 = 512 bytes */
+
+				if (!(*bsr & BSR_DRQ)) {
+					err = pdma_wait();
+					if (err)
+						goto stop;
+				}
+				__asm__ __volatile__(
+					"1:\n\t"
+					"move.b (%2),(%0)+\n\t"
+					"move.b (%2),(%0)+\n\t"
+					"move.b (%2),(%0)+\n\t"
+					"move.b (%2),(%0)+\n\t"
+					"move.b (%2),(%0)+\n\t"
+					"move.b (%2),(%0)+\n\t"
+					"move.b (%2),(%0)+\n\t"
+					"move.b (%2),(%0)+\n\t"
+					"move.b (%2),(%0)+\n\t"
+					"move.b (%2),(%0)+\n\t"
+					"move.b (%2),(%0)+\n\t"
+					"move.b (%2),(%0)+\n\t"
+					"move.b (%2),(%0)+\n\t"
+					"move.b (%2),(%0)+\n\t"
+					"move.b (%2),(%0)+\n\t"
+					"move.b (%2),(%0)+\n\t"
+					"dbra %1,1b\n\t"
+					: "+a"(p), "+d"(cnt)
+					: "a"(dack)
+					: "memory", "cc");
+				n -= 512;
 			}
-			*p++ = *dack;
-			n--;
+		} else {
+			while (n >= 4) {
+				if (unlikely(!(*bsr & BSR_DRQ)) && (err = pdma_wait())) goto stop;
+				*p++ = *dack;
+				if (unlikely(!(*bsr & BSR_DRQ)) && (err = pdma_wait())) goto stop;
+				*p++ = *dack;
+				if (unlikely(!(*bsr & BSR_DRQ)) && (err = pdma_wait())) goto stop;
+				*p++ = *dack;
+				if (unlikely(!(*bsr & BSR_DRQ)) && (err = pdma_wait())) goto stop;
+				*p++ = *dack;
+				n -= 4;
+			}
+			while (n) {
+				if (!(*bsr & BSR_DRQ)) {
+					err = pdma_wait();
+					if (err)
+						goto stop;
+				}
+				*p++ = *dack;
+				n--;
+			}
 		}
 	}
 	/* out: the last byte goes on its handshake after the loop -- DRQ

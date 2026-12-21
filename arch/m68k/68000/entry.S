@@ -236,10 +236,46 @@ ENTRY(resume)
 	movel	%usp,%a3			/* save usp */
 	movel	%a3,%a0@(TASK_THREAD+THREAD_USP)
 
+#ifdef CONFIG_MACPLUS_RADIUS16
+	tstb	radius_has_fpu
+	jeq	.Lno_fpu_switch
+	fsave	%a0@(TASK_THREAD+THREAD_FPSTATE)
+	tstb	%a0@(TASK_THREAD+THREAD_FPSTATE)
+	jeq	.Lno_fpu_save
+	fmovemx	%fp0-%fp7,%a0@(TASK_THREAD+THREAD_FPREG)
+	fmoveml	%fpcr/%fpsr/%fpiar,%a0@(TASK_THREAD+THREAD_FPCNTL)
+.Lno_fpu_save:
+	tstb	%a1@(TASK_THREAD+THREAD_FPSTATE)
+	jeq	.Lno_fpu_restore
+	fmoveml	%a1@(TASK_THREAD+THREAD_FPCNTL),%fpcr/%fpsr/%fpiar
+	fmovemx	%a1@(TASK_THREAD+THREAD_FPREG),%fp0-%fp7
+.Lno_fpu_restore:
+	frestore %a1@(TASK_THREAD+THREAD_FPSTATE)
+.Lno_fpu_switch:
+#endif
 	movel	%a1@(TASK_THREAD+THREAD_USP),%a3 /* restore user stack */
 	movel	%a3,%usp
 	movel	%a1@(TASK_THREAD+THREAD_KSP),%sp /* restore new thread stack */
 	RESTORE_SWITCH_STACK
 	movew	%a1@(TASK_THREAD+THREAD_SR),%sr	/* restore thread status reg */
 	rts
+
+#ifdef CONFIG_MACPLUS_RADIUS16
+/* Reset MC68881 to NULL idle state. */
+ENTRY(radius_fpu_reset)
+	clrl	%sp@-
+	frestore %sp@+
+	rts
+
+/* Save live MC68881 state into struct thread_struct *t without disturbing caller. */
+ENTRY(radius_fpu_save)
+	movel	%sp@(4),%a0
+	fsave	%a0@(THREAD_FPSTATE)
+	tstb	%a0@(THREAD_FPSTATE)
+	jeq	1f
+	fmovemx	%fp0-%fp7,%a0@(THREAD_FPREG)
+	fmoveml	%fpcr/%fpsr/%fpiar,%a0@(THREAD_FPCNTL)
+	frestore %a0@(THREAD_FPSTATE)
+1:	rts
+#endif
 

@@ -425,10 +425,22 @@ static inline u32 __user *skip_got_header(u32 __user *rp)
 	return rp;
 }
 
+struct nfat_hdr {
+	char magic[4];		/* "NFAT" */
+	__be32 version;		/* 1 */
+	__be32 off_68000;	/* file offset of 68000 bFLT slice (0 = none) */
+	__be32 len_68000;
+	__be32 off_68020;	/* file offset of 68020 bFLT slice (0 = none) */
+	__be32 len_68020;
+	__be32 reserved[2];
+};
+
 static int load_flat_file(struct linux_binprm *bprm,
 		struct lib_info *libinfo, unsigned long *extra_stack)
 {
+	struct flat_hdr slice_hdr;
 	struct flat_hdr *hdr;
+	loff_t slice_off = 0;
 	unsigned long textpos, datapos, realdatastart;
 	u32 text_len, data_len, bss_len, stack_len, full_data, flags;
 	unsigned long len, memp, memp_size, extra, rlim;
@@ -449,6 +461,33 @@ static int load_flat_file(struct linux_binprm *bprm,
 	int ret;
 
 	hdr = ((struct flat_hdr *) bprm->buf);		/* exec-header */
+
+	if (!strncmp(hdr->magic, "NFAT", 4)) {
+		const struct nfat_hdr *nf = (const struct nfat_hdr *)bprm->buf;
+		u32 off0 = ntohl(nf->off_68000);
+		u32 off2 = ntohl(nf->off_68020);
+		loff_t pos;
+
+		if (ntohl(nf->version) != 1) {
+			ret = -ENOEXEC;
+			goto err;
+		}
+		if (IS_ENABLED(CONFIG_MACPLUS_RADIUS16) || IS_ENABLED(CONFIG_M68020))
+			slice_off = off2 ? off2 : off0;
+		else
+			slice_off = off0;
+		if (!slice_off) {
+			ret = -ENOEXEC;
+			goto err;
+		}
+		pos = slice_off;
+		result = kernel_read(bprm->file, &slice_hdr, sizeof(slice_hdr), &pos);
+		if (result != sizeof(slice_hdr)) {
+			ret = result < 0 ? result : -ENOEXEC;
+			goto err;
+		}
+		hdr = &slice_hdr;
+	}
 
 	text_len  = ntohl(hdr->data_start);
 	data_len  = ntohl(hdr->data_end) - ntohl(hdr->data_start);
@@ -555,7 +594,8 @@ static int load_flat_file(struct linux_binprm *bprm,
 	 * case,  and then the fully copied to RAM case which lumps
 	 * it all together.
 	 */
-	if (!IS_ENABLED(CONFIG_MMU) && !(flags & (FLAT_FLAG_RAM|FLAT_FLAG_GZIP))) {
+	if (!IS_ENABLED(CONFIG_MMU) && !(flags & (FLAT_FLAG_RAM|FLAT_FLAG_GZIP)) &&
+	    !(slice_off & ~PAGE_MASK)) {
 		/*
 		 * this should give us a ROM ptr,  but if it doesn't we don't
 		 * really care
@@ -576,7 +616,7 @@ static int load_flat_file(struct linux_binprm *bprm,
 #endif
 		{
 		textpos = vm_mmap(bprm->file, 0, text_len, PROT_READ|PROT_EXEC,
-				  MAP_PRIVATE, 0);
+				  MAP_PRIVATE, slice_off);
 		if (!textpos || IS_ERR_VALUE(textpos)) {
 			ret = textpos;
 			if (!textpos)
@@ -610,7 +650,7 @@ static int load_flat_file(struct linux_binprm *bprm,
 		pr_debug("Allocated data+bss+stack (%u bytes): %lx\n",
 			 data_len + bss_len + stack_len, datapos);
 
-		fpos = ntohl(hdr->data_start);
+		fpos = slice_off + ntohl(hdr->data_start);
 #ifdef CONFIG_BINFMT_ZFLAT
 		if (flags & FLAT_FLAG_GZDATA) {
 			result = decompress_exec(bprm, fpos, (char *)datapos,
@@ -639,7 +679,7 @@ static int load_flat_file(struct linux_binprm *bprm,
 #ifdef CONFIG_LISA
 		if (consume) {
 			textpos = vm_mmap(bprm->file, 0, text_len, PROT_READ|PROT_EXEC,
-					  MAP_PRIVATE, 0);
+					  MAP_PRIVATE, slice_off);
 			if (!textpos || IS_ERR_VALUE(textpos)) {
 				ret = textpos ? textpos : -ENOMEM;
 				textpos = 0;
@@ -704,7 +744,7 @@ static int load_flat_file(struct linux_binprm *bprm,
 		 */
 		if (flags & FLAT_FLAG_GZIP) {
 #ifndef CONFIG_MMU
-			result = decompress_exec(bprm, sizeof(struct flat_hdr),
+			result = decompress_exec(bprm, slice_off + sizeof(struct flat_hdr),
 					 (((char *)textpos) + sizeof(struct flat_hdr)),
 					 (text_len + full_data
 						  - sizeof(struct flat_hdr)),
@@ -722,7 +762,7 @@ static int load_flat_file(struct linux_binprm *bprm,
 			if (!unz_data) {
 				result = -ENOMEM;
 			} else {
-				result = decompress_exec(bprm, sizeof(struct flat_hdr),
+				result = decompress_exec(bprm, slice_off + sizeof(struct flat_hdr),
 							 unz_data, unz_len, 0);
 				if (result == 0 &&
 				    (copy_to_user((void __user *)textpos + sizeof(struct flat_hdr),
@@ -734,17 +774,17 @@ static int load_flat_file(struct linux_binprm *bprm,
 			}
 #endif
 		} else if (flags & FLAT_FLAG_GZDATA) {
-			result = read_code(bprm->file, textpos, 0, text_len);
+			result = read_code(bprm->file, textpos, slice_off, text_len);
 			if (!IS_ERR_VALUE(result)) {
 #ifndef CONFIG_MMU
-				result = decompress_exec(bprm, text_len, (char *) datapos,
+				result = decompress_exec(bprm, slice_off + text_len, (char *) datapos,
 						 full_data, 0);
 #else
 				char *unz_data = vmalloc(full_data);
 				if (!unz_data) {
 					result = -ENOMEM;
 				} else {
-					result = decompress_exec(bprm, text_len,
+					result = decompress_exec(bprm, slice_off + text_len,
 						       unz_data, full_data, 0);
 					if (result == 0 &&
 					    copy_to_user((void __user *)datapos,
@@ -757,12 +797,12 @@ static int load_flat_file(struct linux_binprm *bprm,
 		} else
 #endif /* CONFIG_BINFMT_ZFLAT */
 		{
-			result = read_code(bprm->file, textpos, 0, text_len);
+			result = read_code(bprm->file, textpos, slice_off, text_len);
 			if (!IS_ERR_VALUE(result) && result != text_len)
 				result = short_read();
 			if (!IS_ERR_VALUE(result)) {
 				result = read_code(bprm->file, datapos,
-						   ntohl(hdr->data_start),
+						   slice_off + ntohl(hdr->data_start),
 						   full_data);
 				if (!IS_ERR_VALUE(result) && result != full_data)
 					result = short_read();

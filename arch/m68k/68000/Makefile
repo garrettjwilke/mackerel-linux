@@ -24,3 +24,6 @@ obj-$(CONFIG_UCSIMM)	+= ucsimm.o
 obj-$(CONFIG_UCDIMM)	+= ucsimm.o
 
 obj-y			+= head.o
+
+AFLAGS_REMOVE_entry.o += $(if $(CONFIG_MACPLUS_RADIUS16),-msoft-float,)
+AFLAGS_entry.o += $(if $(CONFIG_MACPLUS_RADIUS16),-m68881,)

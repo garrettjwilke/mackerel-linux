@@ -40,6 +40,9 @@ asmlinkage irqreturn_t inthandler7(void);
  * Skipping do_IRQ() also saves ~600 instructions per byte.
  */
 bool (*macplus_scc_fast_irq)(void);
+#ifndef CONFIG_SERIAL_MACPLUS_SCC
+bool macplus_scc_mouse_on;
+#endif
 void (*macplus_scc_kick)(void);
 
 /* Interrupted code had interrupts on (IPL 0)? */
@@ -358,6 +361,64 @@ EXC_STUB(7); EXC_STUB(8); EXC_STUB(9); EXC_STUB(10); EXC_STUB(11);
  * Bus and address errors first lose their 8 extra bytes, leaving the plain
  * SR + PC frame. From the kernel: report and panic.
  */
+#ifdef CONFIG_MACPLUS_RADIUS16
+/*
+ * MC68020 exception frames always have SR at frame+0, PC at frame+2, and
+ * Format/Vector at frame+6. Collapse Format 0x2 (+4B), 0xA (+24B), or
+ * 0xB (+84B) into a clean 4-word Format 0x0 frame for user faults.
+ */
+asm(".globl macplus_exc_common\n"
+    "macplus_exc_common:\n"
+    "	move.w	#0x2700,%sr\n"
+    "	movem.l	%d0/%a0-%a1,-(%sp)\n"	/* 12 bytes: d0, a0, a1; +12=vec, +16=frame */
+    "	btst	#5,16(%sp)\n"		/* supervisor mode? */
+    "	bne	9f\n"
+    "	move.l	12(%sp),macplus_fault_vec\n"
+    "	clr.l	macplus_fault_addr\n"
+    "	move.w	22(%sp),%d0\n"		/* Format/Vector word */
+    "	lsr.w	#8,%d0\n"
+    "	lsr.w	#4,%d0\n"			/* d0 = format nibble */
+    "	cmp.w	#0x0a,%d0\n"
+    "	beq.s	.Lfmt_a\n"
+    "	cmp.w	#0x0b,%d0\n"
+    "	beq.s	.Lfmt_b\n"
+    "	cmp.w	#0x02,%d0\n"
+    "	beq.s	.Lfmt_2\n"
+    "	movem.l	(%sp)+,%d0/%a0-%a1\n"
+    "	addq.l	#4,%sp\n"			/* drop vector -> 4-word Format 0 frame */
+    "	jra	macplus_user_fault\n"
+    ".Lfmt_a:\n"
+    "	move.l	32(%sp),macplus_fault_addr\n"	/* frame+16 = DCFA */
+    "	moveq	#24,%d0\n"
+    "	bra.s	.Lcollapse\n"
+    ".Lfmt_b:\n"
+    "	move.l	32(%sp),macplus_fault_addr\n"	/* frame+16 = DCFA */
+    "	moveq	#84,%d0\n"
+    "	bra.s	.Lcollapse\n"
+    ".Lfmt_2:\n"
+    "	moveq	#4,%d0\n"
+    ".Lcollapse:\n"
+    "	lea	16(%sp),%a0\n"		/* src: original frame */
+    "	lea	0(%a0,%d0.w),%a1\n"	/* dst: shifted up by extra bytes */
+    "	move.w	6(%a0),%d0\n"
+    "	and.w	#0x0fff,%d0\n"		/* force Format 0x0 */
+    "	move.w	%d0,6(%a1)\n"
+    "	move.l	2(%a0),2(%a1)\n"
+    "	move.w	(%a0),(%a1)\n"
+    "	move.l	%a1,%a0\n"			/* a0 = new frame base */
+    "	move.l	8(%sp),%a1\n"		/* restore a1 */
+    "	move.l	(%sp),%d0\n"		/* restore d0 */
+    "	move.l	4(%sp),-(%a0)\n"		/* stash saved a0 just below new frame */
+    "	move.l	%a0,%sp\n"
+    "	move.l	(%sp)+,%a0\n"		/* restore a0; sp -> clean Format 0 frame */
+    "	jra	macplus_user_fault\n"
+    "9:	movem.l	(%sp)+,%d0/%a0-%a1\n"
+    "	lea	4(%sp),%a0\n"		/* the exception frame */
+    "	move.l	%a0,-(%sp)\n"
+    "	move.l	4(%sp),-(%sp)\n"	/* vector number */
+    "	jsr	macplus_exception_c\n"
+    "0:	bra.s	0b\n");
+#else
 asm(".globl macplus_exc_common\n"
     "macplus_exc_common:\n"
     "	move.w	#0x2700,%sr\n"
@@ -385,6 +446,7 @@ asm(".globl macplus_exc_common\n"
     "	move.l	4(%sp),-(%sp)\n"	/* vector number */
     "	jsr	macplus_exception_c\n"
     "0:	bra.s	0b\n");
+#endif
 
 static const char * const exc_names[] = {
 	[2] = "Bus error", [3] = "Address error", [4] = "Illegal instruction",
@@ -398,6 +460,18 @@ asmlinkage void macplus_exception_c(unsigned long vec, u16 *frame)
 	unsigned long pc, addr = 0;
 	u16 sr;
 
+#ifdef CONFIG_MACPLUS_RADIUS16
+	sr = frame[0];
+	pc = ((unsigned long)frame[1] << 16) | frame[2];
+	if (vec <= 3 && ((frame[3] >> 12) == 0xA || (frame[3] >> 12) == 0xB)) {
+		addr = ((unsigned long)frame[8] << 16) | frame[9];
+		pr_emerg("%s: access 0x%08lx fmt=%x ssw=%04x sr=%04x pc=0x%08lx\n",
+			 exc_names[vec], addr, frame[3] >> 12, frame[5], sr, pc);
+	} else {
+		pr_emerg("%s: fmt=%x sr=%04x pc=0x%08lx\n",
+			 exc_names[vec], frame[3] >> 12, sr, pc);
+	}
+#else
 	if (vec <= 3) {
 		addr = ((unsigned long)frame[1] << 16) | frame[2];
 		sr = frame[4];
@@ -409,6 +483,7 @@ asmlinkage void macplus_exception_c(unsigned long vec, u16 *frame)
 		pc = ((unsigned long)frame[1] << 16) | frame[2];
 		pr_emerg("%s: sr=%04x pc=0x%08lx\n", exc_names[vec], sr, pc);
 	}
+#endif
 	if (!(sr & 0x2000) && current->mm)
 		pr_emerg("%s[%d]: code 0x%08lx-0x%08lx data 0x%08lx-0x%08lx brk 0x%08lx\n",
 			 current->comm, task_pid_nr(current),

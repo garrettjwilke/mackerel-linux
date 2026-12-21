@@ -35,6 +35,9 @@
 #include <linux/elfcore.h>
 
 #include <asm/traps.h>
+#ifdef CONFIG_MACPLUS_RADIUS16
+#include <asm/radius.h>
+#endif
 #include <asm/machdep.h>
 #include <asm/setup.h>
 
@@ -106,6 +109,9 @@ void flush_thread(void)
 		unsigned long zero = 0;
 		asm volatile("frestore %0": :"m" (zero));
 	}
+#elif defined(CONFIG_MACPLUS_RADIUS16)
+	if (radius_has_fpu)
+		radius_fpu_reset();
 #endif
 }
 
@@ -175,6 +181,9 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 		frame->sw.d7 = (unsigned long)args->fn_arg;
 		frame->sw.retpc = (unsigned long)ret_from_kernel_thread;
 		p->thread.usp = 0;
+#ifdef CONFIG_MACPLUS_RADIUS16
+		p->thread.fpstate[0] = 0;
+#endif
 		return 0;
 	}
 	memcpy(frame, container_of(current_pt_regs(), struct fork_frame, regs),
@@ -185,6 +194,13 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 
 	if (clone_flags & CLONE_SETTLS)
 		task_thread_info(p)->tp_value = tls;
+
+#ifdef CONFIG_MACPLUS_RADIUS16
+	if (radius_has_fpu)
+		radius_fpu_save(&p->thread);
+	else
+		p->thread.fpstate[0] = 0;
+#endif
 
 #ifdef CONFIG_FPU
 	if (!FPU_IS_EMU) {

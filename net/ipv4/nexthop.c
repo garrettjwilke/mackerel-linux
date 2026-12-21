@@ -4219,6 +4219,9 @@ static const struct rtnl_msg_handler nexthop_rtnl_msg_handlers[] __initconst = {
 
 static int __init nexthop_init(void)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#else
 	int err;
 
 	err = register_pernet_subsys(&nexthop_net_ops);
@@ -4236,5 +4239,6 @@ static int __init nexthop_init(void)
 err_unregister_pernet:
 	unregister_pernet_subsys(&nexthop_net_ops);
 	return err;
+#endif
 }
 subsys_initcall(nexthop_init);

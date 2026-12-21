@@ -136,6 +136,9 @@ EXPORT_SYMBOL_GPL(copy_bpf_fprog_from_user);
 enum skb_drop_reason
 sk_filter_trim_cap(struct sock *sk, struct sk_buff *skb, unsigned int cap)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#else
 	enum skb_drop_reason drop_reason;
 	struct sk_filter *filter;
 	int err;
@@ -174,7 +177,9 @@ sk_filter_trim_cap(struct sock *sk, struct sk_buff *skb, unsigned int cap)
 	rcu_read_unlock();
 
 	return drop_reason;
+#endif
 }
+
 EXPORT_SYMBOL(sk_filter_trim_cap);
 
 BPF_CALL_1(bpf_skb_get_pay_offset, struct sk_buff *, skb)
@@ -1385,6 +1390,9 @@ static struct bpf_prog *bpf_prepare_filter(struct bpf_prog *fp,
  */
 int bpf_prog_create(struct bpf_prog **pfp, struct sock_fprog_kern *fprog)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return -EOPNOTSUPP;
+#else
 	unsigned int fsize = bpf_classic_proglen(fprog);
 	struct bpf_prog *fp;
 
@@ -1414,6 +1422,7 @@ int bpf_prog_create(struct bpf_prog **pfp, struct sock_fprog_kern *fprog)
 
 	*pfp = fp;
 	return 0;
+#endif
 }
 EXPORT_SYMBOL_GPL(bpf_prog_create);
 
@@ -1431,6 +1440,9 @@ EXPORT_SYMBOL_GPL(bpf_prog_create);
 int bpf_prog_create_from_user(struct bpf_prog **pfp, struct sock_fprog *fprog,
 			      bpf_aux_classic_check_t trans, bool save_orig)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return -EOPNOTSUPP;
+#else
 	unsigned int fsize = bpf_classic_proglen(fprog);
 	struct bpf_prog *fp;
 	int err;
@@ -1468,6 +1480,7 @@ int bpf_prog_create_from_user(struct bpf_prog **pfp, struct sock_fprog *fprog,
 
 	*pfp = fp;
 	return 0;
+#endif
 }
 EXPORT_SYMBOL_GPL(bpf_prog_create_from_user);
 
@@ -1552,6 +1565,9 @@ struct bpf_prog *__get_filter(struct sock_fprog *fprog, struct sock *sk)
  */
 int sk_attach_filter(struct sock_fprog *fprog, struct sock *sk)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return -EOPNOTSUPP;
+#else
 	struct bpf_prog *prog = __get_filter(fprog, sk);
 	int err;
 
@@ -1565,7 +1581,9 @@ int sk_attach_filter(struct sock_fprog *fprog, struct sock *sk)
 	}
 
 	return 0;
+#endif
 }
+
 EXPORT_SYMBOL_GPL(sk_attach_filter);
 
 int sk_reuseport_attach_filter(struct sock_fprog *fprog, struct sock *sk)
@@ -1598,6 +1616,9 @@ static struct bpf_prog *__get_bpf(u32 ufd, struct sock *sk)
 
 int sk_attach_bpf(u32 ufd, struct sock *sk)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return -EOPNOTSUPP;
+#else
 	struct bpf_prog *prog = __get_bpf(ufd, sk);
 	int err;
 
@@ -1611,7 +1632,9 @@ int sk_attach_bpf(u32 ufd, struct sock *sk)
 	}
 
 	return 0;
+#endif
 }
+
 
 int sk_reuseport_attach_bpf(u32 ufd, struct sock *sk)
 {
@@ -11760,6 +11783,9 @@ const struct bpf_prog_ops flow_dissector_prog_ops = {
 
 int sk_detach_filter(struct sock *sk)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return -ENOENT;
+#else
 	int ret = -ENOENT;
 	struct sk_filter *filter;
 
@@ -11775,7 +11801,9 @@ int sk_detach_filter(struct sock *sk)
 	}
 
 	return ret;
+#endif
 }
+
 EXPORT_SYMBOL_GPL(sk_detach_filter);
 
 int sk_get_filter(struct sock *sk, sockptr_t optval, unsigned int len)

@@ -25,6 +25,7 @@ struct macplus_cursor {
 	volatile short x, y;	/* the hot spot: the kernel moves it */
 	short minx, miny, maxx, maxy;	/* where x, y may go */
 	short thresh, scale;	/* acceleration (Nano-X's) */
+	short speed;		/* pointer speed: percent of normal (100) */
 	short hotx, hoty, h;	/* the image: its hot spot and rows */
 	unsigned short mask[MPC_ROWS];	/* the pixels drawn, MSB leftmost */
 	unsigned short ink[MPC_ROWS];	/* of those, the ones set to 1 (black) */
