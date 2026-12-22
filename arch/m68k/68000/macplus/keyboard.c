@@ -398,6 +398,7 @@ int macplus_adb;			/* (config.c: an ADB machine -- not the Plus) */
 #define ADB_ST_ODD	0x20
 #define ADB_ST_IDLE	0x30
 #define ACR_SR_OUT	0x10		/* (with ACR_SR_IN_EXT: shift out, external clock) */
+#define ADB_BUSRESET	0x00
 #define ADB_TALK0(a)	(((a) << 4) | 0x0C)
 #define ADB_DEVS	((1 << 2) | (1 << 3))	/* the keyboard, the mouse */
 
@@ -412,7 +413,7 @@ static u8 adb_poll_cmd = ADB_TALK0(2);	/* ... and Talk Register 0 */
 static unsigned long adb_last_irq_jiffies;
 static unsigned long adb_stat_irqs, adb_stat_mouse, adb_stat_kbd;
 static unsigned long adb_stat_coll, adb_stat_tmo, adb_stat_srq;
-static unsigned long adb_stat_polls, adb_stat_stucks;
+static unsigned long adb_stat_polls, adb_stat_stucks, adb_stat_resets;
 static int adb_stat_max_d;
 
 static void adb_start(u8 cmd)
@@ -489,8 +490,10 @@ void macplus_adb_interrupt(void)
 	case ADB_SENDING:
 		if (status == (ADB_ST_CMD | ADB_CTLR_IRQ)) {	/* (taken) */
 			adb_last_cmd = adb_sent;
-			adb_last_talk = adb_sent;
-			adb_poll_cmd = adb_sent;
+			if (adb_sent != ADB_BUSRESET) {
+				adb_last_talk = adb_sent;
+				adb_poll_cmd = adb_sent;
+			}
 			adb_reply[0] = adb_sent;
 		} else {	/* (/INT asserted: autopoll collision -- discard mouse only; never drop keys) */
 			adb_stat_coll++;
@@ -550,6 +553,31 @@ void macplus_adb_interrupt(void)
  * mouse is open -- the keyboard and the mouse in turn, if the bus is free.
  * (They keep their keys and moves till asked: nothing's lost between.)
  */
+/*
+ * Recover from a wedged ADB transceiver or hot-replugged device (e.g. Wombat
+ * ADB-to-USB adapter): clear VIA shift register / state lines, and issue an
+ * ADB Bus Reset (0x00) so both transceiver MCU and devices resync cleanly.
+ */
+static void adb_recover(bool send_reset)
+{
+	adb_stat_stucks++;
+	adb_state = ADB_IDLE;
+	adb_len = 0;
+	adb_timeout = adb_srq = false;
+	VIA_ACR = (VIA_ACR & ~ACR_SR_MASK) | ACR_SR_IN_EXT;
+	(void)VIA_SR;
+	VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
+	VIA_IFR = VIA_INT_SR;
+	VIA_IER = VIA_IER_SET | VIA_INT_SR;
+	adb_last_irq_jiffies = jiffies;
+	if (send_reset) {
+		adb_stat_resets++;
+		adb_last_cmd = 0;
+		adb_poll_cmd = ADB_TALK0(2);
+		adb_start(ADB_BUSRESET);
+	}
+}
+
 void macplus_adb_poll(void)
 {
 	static u8 turn;
@@ -559,20 +587,22 @@ void macplus_adb_poll(void)
 		return;
 	/* Watchdog: recover if an ADB transfer ever stalls for >500ms */
 	if (adb_state != ADB_IDLE) {
-		if (idle_ticks >= HZ / 2) {
-			adb_stat_stucks++;
-			adb_state = ADB_IDLE;
-			VIA_ACR &= ~ACR_SR_OUT;
-			(void)VIA_SR;
-			VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
-			adb_last_irq_jiffies = jiffies;
-		}
+		if (idle_ticks >= HZ / 2)
+			adb_recover(true);
+		return;
+	}
+	/*
+	 * Watchdog for wedged /INT or SR flag while IDLE (e.g. missed autopoll
+	 * byte or Wombat hot-replug leaving /INT asserted): previously this
+	 * returned forever and deadlocked the ADB bus.
+	 */
+	if ((VIA_IFR & VIA_INT_SR) || !(VIA_ORB & ADB_CTLR_IRQ)) {
+		if (idle_ticks >= HZ / 4)
+			adb_recover(true);
 		return;
 	}
 	/* Do not interrupt active hardware autopoll; only kick if bus is quiet */
 	if (idle_ticks < 3)
-		return;
-	if ((VIA_IFR & VIA_INT_SR) || !(VIA_ORB & ADB_CTLR_IRQ))
 		return;
 	adb_stat_polls++;
 	adb_last_irq_jiffies = jiffies;
@@ -591,12 +621,13 @@ static int adb_proc_show(struct seq_file *m, void *v)
 		      "srqs:       %lu\n"
 		      "polls:      %lu\n"
 		      "stucks:     %lu\n"
+		      "resets:     %lu\n"
 		      "max_delta:  %d\n"
 		      "state:      %d (last_talk=0x%02x)\n",
 		      adb_stat_irqs, adb_stat_mouse, adb_stat_kbd,
 		      adb_stat_coll, adb_stat_tmo, adb_stat_srq,
-		      adb_stat_polls, adb_stat_stucks, adb_stat_max_d,
-		      (int)adb_state, adb_last_talk);
+		      adb_stat_polls, adb_stat_stucks, adb_stat_resets,
+		      adb_stat_max_d, (int)adb_state, adb_last_talk);
 	return 0;
 }
 
