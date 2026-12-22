@@ -30,6 +30,19 @@
 #define MACPLUS_SCREEN_OFFSET	0x5900
 #define MACPLUS_SCREEN_BYTES	(MACPLUS_SCREEN_STRIDE * MACPLUS_SCREEN_H)
 #ifndef __ASSEMBLY__
+#include <linux/ioctl.h>
+
+struct machd_info {
+	__u32 base_block;	/* HFS partition start LBA (e.g. 96 on SCSI, 0 on HD20) */
+	__u32 hfs_blocks;	/* HFS partition length in 512-byte blocks */
+	__u32 total_blocks;	/* Full disk capacity in 512-byte blocks */
+	__s32 scsi_id;		/* SCSI target ID (0..6) or -1 */
+	__u32 ro;		/* 1 if write-protected, 0 if read/write */
+};
+
+#define MACHD_GET_INFO	_IOR('M', 0x20, struct machd_info)
+#define MACHD_SET_RAW	_IOW('M', 0x21, int)
+
 extern unsigned long macplus_memtop;	/* (head.S: the ROM's MemTop -- 4 MB, 2, ...) */
 #endif
 #define MACPLUS_SCREEN_ADDR	(macplus_memtop - MACPLUS_SCREEN_OFFSET)

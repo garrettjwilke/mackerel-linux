@@ -1239,6 +1239,7 @@ static struct {
 	int scsi;			/* a SCSI disk's ID (below), or -1 */
 	u32 base;			/* (SCSI: its HFS partition's first block) */
 	u32 blocks;
+	u32 total_blocks;		/* full disk capacity in 512-byte blocks */
 	int users;
 	int last_err;			/* what went wrong last (see hd_fail) */
 	struct miscdevice misc;
@@ -1622,7 +1623,11 @@ static int vmac_rw(bool write, u32 block, int n)
  * floppy/scsidrvr.S), /dev/hd0 is the disk's Apple_HFS partition, as it is
  * an HD20's whole disk: the same volume either way. Through scsi.c.
  */
-static int scsi_cmd10(bool write, u32 block, int n, u8 *buf)
+#ifdef CONFIG_MACPLUS_HDROOT
+static void hdroot_invalidate(void);
+#endif
+
+static int scsi_cmd10_raw(bool write, u32 block, int n, u8 *buf)
 {
 #if IS_ENABLED(CONFIG_MACPLUS_SCSI)
 	u8 cdb[10] = { write ? 0x2A : 0x28, 0, block >> 24, block >> 16,
@@ -1650,22 +1655,81 @@ static int scsi_cmd10(bool write, u32 block, int n, u8 *buf)
 	r = mac_scsi_finish();
 out:
 	mac_scsi_unlock();
-	return r ? -EIO : 0;
+	return r;
 #else
 	return -ENODEV;
 #endif
 }
 
-static int scsi_rw_buf(bool write, u32 block, int n, u8 *buf)
+static void scsi_request_sense_hd0(void)
 {
-	int r = scsi_cmd10(write, hd.base + block, n, buf);
+#if IS_ENABLED(CONFIG_MACPLUS_SCSI)
+	u8 cdb[6] = { 0x03, 0, 0, 0, 18, 0 };
+	u8 sense[18];
+	int got = 0;
+
+	mac_scsi_lock();
+	mac_scsi_cmd(hd.scsi, cdb, 6, sense, sizeof(sense), false, &got);
+	mac_scsi_unlock();
+#endif
+}
+
+static int scsi_read_capacity_hd0(u32 *sectors)
+{
+#if IS_ENABLED(CONFIG_MACPLUS_SCSI)
+	u8 cdb[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+	u8 buf[8];
+	int r, got = 0;
+	u32 last_lba, blklen;
+
+	mac_scsi_lock();
+	r = mac_scsi_cmd(hd.scsi, cdb, 10, buf, sizeof(buf), false, &got);
+	mac_scsi_unlock();
+	if (r == 0x02) {
+		scsi_request_sense_hd0();
+		mac_scsi_lock();
+		r = mac_scsi_cmd(hd.scsi, cdb, 10, buf, sizeof(buf), false, &got);
+		mac_scsi_unlock();
+	}
+	if (r != 0 || got < 8)
+		return -EIO;
+	last_lba = be32_to_cpup((__be32 *)buf);
+	blklen = be32_to_cpup((__be32 *)(buf + 4));
+	if (blklen != 512 || last_lba == 0 || last_lba == 0xffffffffU)
+		return -EINVAL;
+	*sectors = last_lba + 1;
+	return 0;
+#else
+	return -ENODEV;
+#endif
+}
+
+static int scsi_cmd10(bool write, u32 block, int n, u8 *buf)
+{
+	int r = scsi_cmd10_raw(write, block, n, buf);
+
+	if (r == 0x02) {	/* SAM_CHECK (e.g. Unit Attention): clear sense and retry */
+		scsi_request_sense_hd0();
+		r = scsi_cmd10_raw(write, block, n, buf);
+	}
+	return r ? -EIO : 0;
+}
+
+static int scsi_rw_buf_abs(bool write, u32 abs_block, int n, u8 *buf)
+{
+	int r = scsi_cmd10(write, abs_block, n, buf);
 
 	if (r)
-		r = scsi_cmd10(write, hd.base + block, n, buf);
+		r = scsi_cmd10(write, abs_block, n, buf);
 	if (r)
-		pr_err("hd0: SCSI %s of block %u: error\n",
-		       write ? "write" : "read", block);
+		pr_err("hd0: SCSI %s of LBA %u: error\n",
+		       write ? "write" : "read", abs_block);
 	return r;
+}
+
+static int scsi_rw_buf(bool write, u32 block, int n, u8 *buf)
+{
+	return scsi_rw_buf_abs(write, hd.base + block, n, buf);
 }
 
 static int scsi_rw(bool write, u32 block, int n)
@@ -1673,10 +1737,16 @@ static int scsi_rw(bool write, u32 block, int n)
 	return scsi_rw_buf(write, block, n, hd.buf);
 }
 
+static inline bool hd_is_raw(struct file *f)
+{
+	return hd.scsi >= 0 && (unsigned long)f->private_data != 0;
+}
+
 static ssize_t hd_rw(struct file *f, char __user *ubuf, size_t count,
 		     loff_t *ppos, bool write)
 {
-	loff_t size = (loff_t)hd.blocks * 512;
+	bool raw = hd_is_raw(f);
+	loff_t size = (loff_t)(raw ? hd.total_blocks : hd.blocks) * 512;
 	ssize_t done = 0;
 	int r = 0;
 
@@ -1697,7 +1767,8 @@ static ssize_t hd_rw(struct file *f, char __user *ubuf, size_t count,
 
 		/* (partial blocks: read first) */
 		if (!write || off || len < n * 512) {
-			r = hd.scsi >= 0 ? scsi_rw(false, block, n) :
+			r = hd.scsi >= 0 ? (raw ? scsi_rw_buf_abs(false, block, n, hd.buf)
+						: scsi_rw(false, block, n)) :
 			    hd.vmac ? vmac_rw(false, block, n) : hd_retry(hd_read, block, n);
 			if (r)
 				break;
@@ -1708,13 +1779,17 @@ static ssize_t hd_rw(struct file *f, char __user *ubuf, size_t count,
 				break;
 			}
 			if (hd.scsi >= 0)
-				r = scsi_rw(true, block, n);
+				r = raw ? scsi_rw_buf_abs(true, block, n, hd.buf)
+					: scsi_rw(true, block, n);
 			else if (hd.vmac)
 				r = vmac_rw(true, block, n);
 			for (i = 0; i < n && !r && hd_dcd(); i++)
 				r = hd_retry(hd_write1, block + i, i * 512);
 			if (r)
 				break;
+#ifdef CONFIG_MACPLUS_HDROOT
+			hdroot_invalidate();
+#endif
 		} else if (copy_to_user(ubuf, hd.buf + off, len)) {
 			r = -EFAULT;
 			break;
@@ -1743,13 +1818,16 @@ static ssize_t hd_fwrite(struct file *f, const char __user *buf, size_t count,
 
 static loff_t hd_llseek(struct file *f, loff_t off, int whence)
 {
-	return fixed_size_llseek(f, off, whence, (loff_t)hd.blocks * 512);
+	u32 blks = hd_is_raw(f) ? hd.total_blocks : hd.blocks;
+
+	return fixed_size_llseek(f, off, whence, (loff_t)blks * 512);
 }
 
 static int hd_open(struct inode *inode, struct file *f)
 {
 	if ((f->f_mode & FMODE_WRITE) && hd.ro)
 		return -EROFS;
+	f->private_data = NULL;		/* default: HFS partition mode */
 	return 0;
 }
 
@@ -1759,6 +1837,30 @@ static long hd_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 	switch (cmd) {
 	case MACFD_STATUS:
 		return put_user(1 | (hd.ro ? 2 : 0), (int __user *)arg);
+	case MACHD_GET_INFO: {
+		struct machd_info info = {
+			.base_block = hd.base,
+			.hfs_blocks = hd.blocks,
+			.total_blocks = hd.total_blocks,
+			.scsi_id = hd.scsi,
+			.ro = hd.ro ? 1 : 0,
+		};
+
+		if (copy_to_user((void __user *)arg, &info, sizeof(info)))
+			return -EFAULT;
+		return 0;
+	}
+	case MACHD_SET_RAW: {
+		int raw = 0;
+
+		if (get_user(raw, (int __user *)arg))
+			return -EFAULT;
+		if (raw && hd.scsi < 0)
+			return -EINVAL;
+		f->private_data = (void *)(unsigned long)(raw ? 1 : 0);
+		f->f_pos = 0;
+		return 0;
+	}
 	case FDFLUSH:
 	case BLKFLSBUF:
 		return 0;		/* (written through) */
@@ -1826,6 +1928,9 @@ static void __init hd_init(void)
 			if (!strncmp((char *)e + 48, "Apple_HFS", 32)) {
 				hd.base = be32_to_cpup((__be32 *)(e + 8));
 				hd.blocks = be32_to_cpup((__be32 *)(e + 12));
+				if (scsi_read_capacity_hd0(&hd.total_blocks) != 0 ||
+				    hd.total_blocks < hd.base + hd.blocks)
+					hd.total_blocks = hd.base + hd.blocks;
 				goto found;
 			}
 		}
@@ -1881,6 +1986,8 @@ static void __init hd_init(void)
 		goto out;
 	}
 found:
+	if (!hd.total_blocks)
+		hd.total_blocks = hd.blocks;
 	hd.misc.minor = MACPLUS_MINOR_HD0;
 	hd.misc.name = "hd0";
 	hd.misc.fops = &hd_fops;
@@ -1932,6 +2039,14 @@ static int hd_rd(u32 block, int n)	/* (n blocks into hd.buf) */
 #define HDC_BLOCKS	HD_MAXREAD
 static struct { u32 block; u32 used; u8 *data; } hdc[HDC_N];
 static u32 hdc_clock;
+
+static void hdroot_invalidate(void)
+{
+	int i;
+
+	for (i = 0; i < HDC_N; i++)
+		hdc[i].block = ~0U;
+}
 
 static const u8 *hdroot_chunk(u32 block)	/* (its first block: HDC_BLOCKS-aligned) */
 {
