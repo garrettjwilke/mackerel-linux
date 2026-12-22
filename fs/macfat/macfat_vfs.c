@@ -75,8 +75,13 @@ struct macfat_file {
 
 struct macfat_dir_handle {
 	DIR dp;
-	loff_t next_pos;	/* -1 = needs rewind */
+	loff_t next_pos;	/* -1 = needs rewind; >= 2 = 2 + physical dptr */
 	bool opened;
+	bool has_pending;
+	loff_t pending_pos;
+	loff_t pending_next_pos;
+	unsigned char pending_dtype;
+	char pending_name[FF_LFN_BUF + 1];
 };
 
 /* FatFs is not reentrant across volumes; one lock for all mounts. */
@@ -583,9 +588,24 @@ static loff_t macfat_dir_llseek(struct file *file, loff_t offset, int whence)
 	struct macfat_dir_handle *dh = file->private_data;
 	loff_t ret = generic_file_llseek(file, offset, whence);
 
-	if (ret >= 0 && dh)
+	if (ret >= 0 && dh) {
 		dh->next_pos = -1;
+		dh->has_pending = false;
+	}
 	return ret;
+}
+
+static inline loff_t macfat_dir_pos(const DIR *dp)
+{
+	/*
+	 * Map FatFs's physical directory byte offset (dptr) into VFS dir_context
+	 * positions >= 2 (0 = ".", 1 = ".."). Because dptr is a physical slot
+	 * offset, unlinking earlier entries (0xE5) never shifts later entries.
+	 * When dir_next() hits EOT it zeroes dp->sect without advancing dp->dptr.
+	 */
+	if (dp->sect == 0)
+		return 2 + (loff_t)dp->dptr + 32;
+	return 2 + (loff_t)dp->dptr;
 }
 
 static int macfat_iterate_shared(struct file *file, struct dir_context *ctx)
@@ -612,11 +632,24 @@ static int macfat_iterate_shared(struct file *file, struct dir_context *ctx)
 	}
 
 	mutex_lock(&macfat_ops_lock);
-	if (!dh->opened || dh->next_pos < 0 || ctx->pos < dh->next_pos) {
+
+	/* Fast path: emit an entry buffered when the previous dir_emit() filled */
+	if (dh->opened && dh->has_pending && ctx->pos == dh->pending_pos) {
+		if (!dir_emit(ctx, dh->pending_name, strlen(dh->pending_name),
+			      (unsigned long)(ctx->pos + 100),
+			      dh->pending_dtype))
+			goto out_unlock;
+		dh->has_pending = false;
+		ctx->pos = dh->pending_next_pos;
+		dh->next_pos = ctx->pos;
+	}
+
+	if (!dh->opened || dh->next_pos < 0 || ctx->pos != dh->next_pos) {
 		if (dh->opened) {
 			f_closedir(&dh->dp);
 			dh->opened = false;
 		}
+		dh->has_pending = false;
 		path = macfat_build_path(sbi, file->f_path.dentry,
 					 sbi->path_buf, sizeof(sbi->path_buf));
 		if (IS_ERR(path)) {
@@ -632,20 +665,10 @@ static int macfat_iterate_shared(struct file *file, struct dir_context *ctx)
 		dh->next_pos = 2;
 	}
 
-	while (dh->next_pos < ctx->pos) {
-		fr = f_readdir(&dh->dp, &sbi->fno_buf);
-		if (fr != FR_OK) {
-			ret = fr_to_errno(fr);
-			goto out_unlock;
-		}
-		if (sbi->fno_buf.fname[0] == '\0')
-			goto out_unlock;
-		dh->next_pos++;
-	}
-
 	for (;;) {
 		unsigned char dtype;
 		size_t namelen;
+		loff_t next_pos;
 
 		fr = f_readdir(&dh->dp, &sbi->fno_buf);
 		if (fr != FR_OK) {
@@ -654,17 +677,31 @@ static int macfat_iterate_shared(struct file *file, struct dir_context *ctx)
 		}
 		if (sbi->fno_buf.fname[0] == '\0')
 			break;
+
+		next_pos = macfat_dir_pos(&dh->dp);
+		if (next_pos <= ctx->pos) {
+			dh->next_pos = next_pos;
+			continue;
+		}
 
 		dtype = (sbi->fno_buf.fattrib & AM_DIR) ? DT_DIR : DT_REG;
 		namelen = strlen(sbi->fno_buf.fname);
 		if (!dir_emit(ctx, sbi->fno_buf.fname, namelen,
 			      (unsigned long)(ctx->pos + 100), dtype)) {
-			/* FatFs cursor already advanced past this entry */
-			dh->next_pos = -1;
+			/* Buffer this entry so the next getdents resumes here */
+			if (namelen >= sizeof(dh->pending_name))
+				namelen = sizeof(dh->pending_name) - 1;
+			memcpy(dh->pending_name, sbi->fno_buf.fname, namelen);
+			dh->pending_name[namelen] = '\0';
+			dh->pending_dtype = dtype;
+			dh->pending_pos = ctx->pos;
+			dh->pending_next_pos = next_pos;
+			dh->has_pending = true;
+			dh->next_pos = next_pos;
 			break;
 		}
-		ctx->pos++;
-		dh->next_pos = ctx->pos;
+		ctx->pos = next_pos;
+		dh->next_pos = next_pos;
 	}
 
 out_unlock:
