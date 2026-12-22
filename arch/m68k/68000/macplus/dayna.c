@@ -31,6 +31,8 @@
 #include <linux/workqueue.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
+#include <linux/uaccess.h>
+#include <linux/sockios.h>
 #include <asm/macplus_scsi.h>
 
 extern void macplus_vbl_add(void (*f)(void));	/* config.c */
@@ -40,6 +42,38 @@ extern void macplus_vbl_del(void (*f)(void));
 #define DAYNA_OP_STATS	0x09	/* Ethernet address, then 3 counters */
 #define DAYNA_OP_WRITE	0x0a
 #define DAYNA_OP_ENABLE	0x0e
+#define DAYNA_OP_WIFI	0x1c	/* BlueSCSI v2 vendor Wi-Fi commands */
+#define DAYNA_WIFI_SCAN		0x01
+#define DAYNA_WIFI_COMPLETE	0x02
+#define DAYNA_WIFI_RESULTS	0x03
+#define DAYNA_WIFI_INFO		0x04
+#define DAYNA_WIFI_JOIN		0x05
+
+#define DAYNA_IOCTL_WIFI_INFO	(SIOCDEVPRIVATE + 0)
+#define DAYNA_IOCTL_WIFI_SCAN	(SIOCDEVPRIVATE + 1)
+#define DAYNA_IOCTL_WIFI_JOIN	(SIOCDEVPRIVATE + 2)
+#define DAYNA_WIFI_MAX_NETS	10
+
+struct dayna_wifi_entry {
+	char ssid[64];
+	u8 bssid[6];
+	s8 rssi;
+	u8 channel;
+	u8 flags;
+	u8 _pad;
+} __packed;
+
+struct dayna_wifi_scan {
+	u16 count;
+	struct dayna_wifi_entry entries[DAYNA_WIFI_MAX_NETS];
+} __packed;
+
+struct dayna_wifi_join {
+	char ssid[64];
+	char key[64];
+	u8 channel;
+	u8 _pad;
+} __packed;
 
 /* READ's allocation length, as Dayna's own driver: the largest frame with
  * its CRC and header (more may come: Snow sends up to 8 packets a READ) */
@@ -389,11 +423,150 @@ static int dayna_stop(struct net_device *dev)
 	return 0;
 }
 
+static int dayna_wifi_info(struct dayna_wifi_entry *out)
+{
+	const u8 cdb[6] = { DAYNA_OP_WIFI, DAYNA_WIFI_INFO, 0, 0,
+			    sizeof(*out) + 2, 0 };
+	u8 buf[sizeof(*out) + 2];
+	int st, got = 0;
+
+	memset(buf, 0, sizeof(buf));
+	mac_scsi_lock();
+	st = mac_scsi_cmd(dayna_id, cdb, 6, buf, sizeof(buf), false, &got);
+	if (st == SAM_CHECK)
+		dayna_sense();
+	mac_scsi_unlock();
+	if (st != SAM_GOOD || got < (int)sizeof(*out) + 2)
+		return -EIO;
+	memcpy(out, buf + 2, sizeof(*out));
+	out->ssid[sizeof(out->ssid) - 1] = 0;
+	return 0;
+}
+
+static int dayna_wifi_scan(struct dayna_wifi_scan *out)
+{
+	const u8 cdb_scan[6] = { DAYNA_OP_WIFI, DAYNA_WIFI_SCAN, 0, 0, 1, 0 };
+	const u8 cdb_done[6] = { DAYNA_OP_WIFI, DAYNA_WIFI_COMPLETE, 0, 0, 1, 0 };
+	u16 rsz = 2 + sizeof(struct dayna_wifi_entry) * DAYNA_WIFI_MAX_NETS;
+	const u8 cdb_res[6] = { DAYNA_OP_WIFI, DAYNA_WIFI_RESULTS, 0,
+				rsz >> 8, rsz & 0xff, 0 };
+	u8 status_byte = 0;
+	u8 *buf;
+	int st, got = 0, tries;
+	u16 netsize, count;
+
+	mac_scsi_lock();
+	st = mac_scsi_cmd(dayna_id, cdb_scan, 6, &status_byte, 1, false, &got);
+	if (st == SAM_CHECK)
+		dayna_sense();
+	mac_scsi_unlock();
+	if (st != SAM_GOOD || got < 1 || status_byte == 0)
+		return -EIO;
+
+	for (tries = 0; tries < 40; tries++) {
+		msleep(200);
+		status_byte = 0;
+		got = 0;
+		mac_scsi_lock();
+		st = mac_scsi_cmd(dayna_id, cdb_done, 6, &status_byte, 1, false, &got);
+		if (st == SAM_CHECK)
+			dayna_sense();
+		mac_scsi_unlock();
+		if (st == SAM_GOOD && got >= 1 && status_byte == 1)
+			break;
+	}
+	if (tries >= 40)
+		return -ETIMEDOUT;
+
+	buf = kzalloc(rsz, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	got = 0;
+	mac_scsi_lock();
+	st = mac_scsi_cmd(dayna_id, cdb_res, 6, buf, rsz, false, &got);
+	if (st == SAM_CHECK)
+		dayna_sense();
+	mac_scsi_unlock();
+	if (st != SAM_GOOD || got < 2) {
+		kfree(buf);
+		return -EIO;
+	}
+	netsize = ((u16)buf[0] << 8) | buf[1];
+	if (netsize > got - 2)
+		netsize = got - 2;
+	count = netsize / sizeof(struct dayna_wifi_entry);
+	if (count > DAYNA_WIFI_MAX_NETS)
+		count = DAYNA_WIFI_MAX_NETS;
+	memset(out, 0, sizeof(*out));
+	out->count = count;
+	if (count > 0)
+		memcpy(out->entries, buf + 2, count * sizeof(struct dayna_wifi_entry));
+	kfree(buf);
+	return 0;
+}
+
+static int dayna_wifi_join(const struct dayna_wifi_join *req)
+{
+	const u8 cdb[6] = { DAYNA_OP_WIFI, DAYNA_WIFI_JOIN, 0, 0,
+			    sizeof(*req), 0 };
+	struct dayna_wifi_join tmp = *req;
+	int st;
+
+	mac_scsi_lock();
+	st = mac_scsi_cmd(dayna_id, cdb, 6, (u8 *)&tmp, sizeof(tmp), true, NULL);
+	if (st == SAM_CHECK)
+		dayna_sense();
+	mac_scsi_unlock();
+	return st == SAM_GOOD ? 0 : -EIO;
+}
+
+static int dayna_siocdevprivate(struct net_device *dev, struct ifreq *ifr,
+				void __user *data, int cmd)
+{
+	if (dayna_id < 0)
+		return -ENODEV;
+	switch (cmd) {
+	case DAYNA_IOCTL_WIFI_INFO: {
+		struct dayna_wifi_entry ent;
+		int err = dayna_wifi_info(&ent);
+
+		if (err)
+			return err;
+		return copy_to_user(data, &ent, sizeof(ent)) ? -EFAULT : 0;
+	}
+	case DAYNA_IOCTL_WIFI_SCAN: {
+		struct dayna_wifi_scan *scan;
+		int err;
+
+		scan = kzalloc(sizeof(*scan), GFP_KERNEL);
+		if (!scan)
+			return -ENOMEM;
+		err = dayna_wifi_scan(scan);
+		if (!err && copy_to_user(data, scan, sizeof(*scan)))
+			err = -EFAULT;
+		kfree(scan);
+		return err;
+	}
+	case DAYNA_IOCTL_WIFI_JOIN: {
+		struct dayna_wifi_join req;
+
+		if (copy_from_user(&req, data, sizeof(req)))
+			return -EFAULT;
+		req.ssid[sizeof(req.ssid) - 1] = 0;
+		req.key[sizeof(req.key) - 1] = 0;
+		return dayna_wifi_join(&req);
+	}
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
 static const struct net_device_ops dayna_ops = {
 	.ndo_open		= dayna_open,
 	.ndo_stop		= dayna_stop,
 	.ndo_start_xmit		= dayna_start_xmit,
 	.ndo_tx_timeout		= dayna_tx_timeout,
+	.ndo_siocdevprivate	= dayna_siocdevprivate,
 	.ndo_validate_addr	= eth_validate_addr,
 };
 
