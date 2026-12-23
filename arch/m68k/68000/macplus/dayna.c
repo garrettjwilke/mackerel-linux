@@ -86,13 +86,12 @@ struct dayna {
 	spinlock_t lock;
 	struct sk_buff *tx_skb;		/* to send (the worker sends it) */
 	bool up;
-	bool enabled;			/* true only when DAYNA_OP_ENABLE(on) succeeded */
 	unsigned int resets;		/* mac_scsi_resets when last enabled */
-	unsigned int errs;		/* consecutive SCSI errors */
 	unsigned long hot_until;	/* traffic lately: checked each frame */
 };
 
 static int dayna_id = -1;
+static unsigned long dayna_wifi_quiet_until;
 
 /* After CHECK CONDITION: its sense, read (and dropped), so that the next
  * command goes clean */
@@ -119,20 +118,10 @@ static int dayna_enable(struct dayna *d, bool on)
 	const u8 cdb[6] = { DAYNA_OP_ENABLE, 0, 0, 0, 0, on ? 0x80 : 0 };
 	int st;
 
+	d->resets = mac_scsi_resets;
 	st = dayna_cmd(cdb, NULL, 0, false);
 	if (st == SAM_CHECK)		/* (once more, after its sense) */
 		st = dayna_cmd(cdb, NULL, 0, false);
-	if (on) {
-		if (st == SAM_GOOD) {
-			d->enabled = true;
-			d->resets = mac_scsi_resets;
-			d->errs = 0;
-		} else {
-			d->enabled = false;
-		}
-	} else {
-		d->enabled = false;
-	}
 	return st;
 }
 
@@ -202,10 +191,8 @@ static int dayna_receive(struct dayna *d)
 	err = mac_scsi_finish();
 	if (err < 0)
 		return err;
-	if (err == SAM_CHECK) {
+	if (err == SAM_CHECK)
 		dayna_sense();
-		d->enabled = false;	/* re-enable on next tick after Unit Attention */
-	}
 	return frames;
 bad:
 	mac_scsi_reset();
@@ -238,10 +225,8 @@ static int dayna_transmit(struct dayna *d, struct sk_buff *skb)
 	err = mac_scsi_finish();
 	if (err == SAM_GOOD)
 		d->dev->stats.tx_bytes += len;
-	else if (err == SAM_CHECK) {
+	else if (err == SAM_CHECK)
 		dayna_sense();
-		d->enabled = false;
-	}
 	return err;
 }
 
@@ -262,31 +247,21 @@ static void dayna_work(struct work_struct *w)
 
 	if (!d->up)
 		return;
-	mac_scsi_lock();
-	/* (a bus reset, anyone's, or a failed enable/Unit Attention: re-enable it) */
-	if (!d->enabled || d->resets != mac_scsi_resets) {
-		if (dayna_enable(d, true) != SAM_GOOD) {
-			d->errs++;
-			if (d->errs >= 4) {
-				mac_scsi_reset();
-				d->errs = 0;
-			}
-			mac_scsi_unlock();
-			schedule_delayed_work(&d->work, HZ / 4);
-			return;
-		}
+	if (dayna_wifi_quiet_until && time_before(jiffies, dayna_wifi_quiet_until)) {
+		schedule_delayed_work(&d->work, HZ / 2);
+		return;
 	}
+	mac_scsi_lock();
+	/* (a bus reset, anyone's, may have disabled it) */
+	if (d->resets != mac_scsi_resets)
+		dayna_enable(d, true);
 
 	spin_lock_bh(&d->lock);
 	skb = d->tx_skb;
 	d->tx_skb = NULL;
 	spin_unlock_bh(&d->lock);
 	if (skb) {
-		int txst = dayna_transmit(d, skb);
-
-		dayna_tx_done(d, txst);
-		if (txst < 0)
-			d->enabled = false;
+		dayna_tx_done(d, dayna_transmit(d, skb));
 		dev_consume_skb_any(skb);
 		netif_wake_queue(d->dev);
 		busy = true;
@@ -296,16 +271,7 @@ static void dayna_work(struct work_struct *w)
 	 * READs: the queue's other work gets its turn) */
 	for (i = 0; i < 4; i++) {
 		got = dayna_receive(d);
-		if (got < 0) {
-			d->errs++;
-			if (d->errs >= 4) {
-				d->enabled = false;
-				d->errs = 0;
-			}
-			break;
-		}
-		d->errs = 0;
-		if (got == 0)
+		if (got <= 0)
 			break;
 		busy = rx = true;
 	}
@@ -366,23 +332,6 @@ static netdev_tx_t dayna_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	return NETDEV_TX_OK;
 }
 
-static void dayna_tx_timeout(struct net_device *dev, unsigned int txqueue)
-{
-	struct dayna *d = netdev_priv(dev);
-	struct sk_buff *skb;
-
-	spin_lock_bh(&d->lock);
-	skb = d->tx_skb;
-	d->tx_skb = NULL;
-	spin_unlock_bh(&d->lock);
-	if (skb)
-		dev_kfree_skb_any(skb);
-	d->enabled = false;
-	dev->stats.tx_errors++;
-	netif_wake_queue(dev);
-	mod_delayed_work(system_percpu_wq, &d->work, 0);
-}
-
 static int dayna_open(struct net_device *dev)
 {
 	struct dayna *d = netdev_priv(dev);
@@ -392,7 +341,7 @@ static int dayna_open(struct net_device *dev)
 	st = dayna_enable(d, true);
 	mac_scsi_unlock();
 	if (st)
-		netdev_warn(dev, "enabling it: %d (will retry)\n", st);
+		netdev_warn(dev, "enabling it: %d\n", st);
 	d->hot_until = jiffies;	/* (not 0: jiffies start just short of
 					 * wrapping, and 0 was "lately" for the
 					 * first 5 minutes) */
@@ -429,6 +378,12 @@ static int dayna_wifi_info(struct dayna_wifi_entry *out)
 			    sizeof(*out) + 2, 0 };
 	u8 buf[sizeof(*out) + 2];
 	int st, got = 0;
+
+	/* Never send WIFI_INFO (4 cyw43_ioctl calls) while CYW43 is associating */
+	if (dayna_wifi_quiet_until && time_before(jiffies, dayna_wifi_quiet_until)) {
+		memset(out, 0, sizeof(*out));
+		return 0;
+	}
 
 	memset(buf, 0, sizeof(buf));
 	mac_scsi_lock();
@@ -512,6 +467,8 @@ static int dayna_wifi_join(const struct dayna_wifi_join *req)
 	struct dayna_wifi_join tmp = *req;
 	int st;
 
+	/* Give BlueSCSI's CYW43 10s of quiet bus time (no READs or WIFI_INFO) to associate */
+	dayna_wifi_quiet_until = jiffies + 10 * HZ;
 	mac_scsi_lock();
 	st = mac_scsi_cmd(dayna_id, cdb, 6, (u8 *)&tmp, sizeof(tmp), true, NULL);
 	if (st == SAM_CHECK)
@@ -565,7 +522,6 @@ static const struct net_device_ops dayna_ops = {
 	.ndo_open		= dayna_open,
 	.ndo_stop		= dayna_stop,
 	.ndo_start_xmit		= dayna_start_xmit,
-	.ndo_tx_timeout		= dayna_tx_timeout,
 	.ndo_siocdevprivate	= dayna_siocdevprivate,
 	.ndo_validate_addr	= eth_validate_addr,
 };
