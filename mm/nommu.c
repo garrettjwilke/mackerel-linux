@@ -38,6 +38,10 @@
 
 #include <linux/uaccess.h>
 #include <linux/uio.h>
+#if defined(CONFIG_NUGGET) && !defined(CONFIG_LISA)
+#include <linux/romfs_fs.h>
+#include <linux/shrinker.h>
+#endif
 #include <asm/tlb.h>
 #include <asm/tlbflush.h>
 #include <asm/mmu_context.h>
@@ -541,6 +545,36 @@ static void region_free_pages(struct vm_region *r)
 #define region_free_pages(r)	free_page_series((r)->vm_start, (r)->vm_top)
 #endif
 
+#if defined(CONFIG_NUGGET) && !defined(CONFIG_LISA)
+/*
+ * Single-slot reclaimable cache for the last closed read-only romfs executable
+ * text region (e.g. /bin/busybox). Keeps the region in nommu_region_tree with
+ * vm_usage == 1 so reopening NugTerm or running another BusyBox command shares
+ * it with zero SCSI I/O, while freeing the entire contiguous block on demand
+ * when do_mmap_private() or memory reclaim needs RAM.
+ */
+static struct vm_region *nugget_text_cache;
+
+static struct file *nugget_evict_text_cache_locked(void)
+{
+	struct vm_region *r = nugget_text_cache;
+	struct file *f = NULL;
+
+	if (!r)
+		return NULL;
+	nugget_text_cache = NULL;
+	if (--r->vm_usage == 0) {
+		if (r->vm_top > r->vm_start)
+			delete_nommu_region(r);
+		f = r->vm_file;
+		if (r->vm_flags & VM_MAPPED_COPY)
+			region_free_pages(r);
+		kmem_cache_free(vm_region_jar, r);
+	}
+	return f;
+}
+#endif
+
 /*
  * release a reference to a region
  * - the caller must hold the region semaphore for writing, which this releases
@@ -553,6 +587,24 @@ static void __put_nommu_region(struct vm_region *region)
 	BUG_ON(!nommu_region_tree.rb_node);
 
 	if (--region->vm_usage == 0) {
+#if defined(CONFIG_NUGGET) && !defined(CONFIG_LISA)
+		if (region != nugget_text_cache &&
+		    region->vm_top > region->vm_start &&
+		    region->vm_file &&
+		    file_inode(region->vm_file)->i_sb->s_magic == ROMFS_MAGIC &&
+		    is_nommu_shared_mapping(region->vm_flags) &&
+		    (region->vm_flags & (VM_MAPPED_COPY | VM_EXEC | VM_WRITE)) ==
+		    (VM_MAPPED_COPY | VM_EXEC)) {
+			struct file *evicted = nugget_evict_text_cache_locked();
+
+			region->vm_usage = 1;
+			nugget_text_cache = region;
+			up_write(&nommu_region_sem);
+			if (evicted)
+				fput(evicted);
+			return;
+		}
+#endif
 #ifdef CONFIG_LISA
 		/* swapped out: its slots, not pages, and not in the tree */
 		if (region->lisa_slot) {
@@ -1114,6 +1166,14 @@ static int do_mmap_private(struct vm_area_struct *vma,
 	if (!base) {
 		total = point;
 		base = alloc_pages_run(total);
+	}
+	if (!base) {
+		struct file *evicted = nugget_evict_text_cache_locked();
+
+		if (evicted) {
+			fput(evicted);
+			base = alloc_pages_run(total);
+		}
 	}
 	if (!base) {	/* (the page cache's pages in the way: dropped, and again) */
 		iterate_supers(nugget_drop_one, NULL);
@@ -2306,6 +2366,57 @@ static int __meminit init_admin_reserve(void)
 	return 0;
 }
 subsys_initcall(init_admin_reserve);
+
+#if defined(CONFIG_NUGGET) && !defined(CONFIG_LISA)
+static unsigned long nugget_text_cache_count(struct shrinker *s,
+					     struct shrink_control *sc)
+{
+	unsigned long pages = 0;
+
+	if (!down_read_trylock(&nommu_region_sem))
+		return 0;
+	if (nugget_text_cache && nugget_text_cache->vm_usage == 1)
+		pages = (nugget_text_cache->vm_top -
+			 nugget_text_cache->vm_start) >> PAGE_SHIFT;
+	up_read(&nommu_region_sem);
+	return pages;
+}
+
+static unsigned long nugget_text_cache_scan(struct shrinker *s,
+					    struct shrink_control *sc)
+{
+	struct vm_region *r;
+	struct file *evicted;
+	unsigned long freed;
+
+	if (!down_write_trylock(&nommu_region_sem))
+		return SHRINK_STOP;
+	r = nugget_text_cache;
+	if (r && r->vm_usage == 1) {
+		freed = (r->vm_top - r->vm_start) >> PAGE_SHIFT;
+		evicted = nugget_evict_text_cache_locked();
+		up_write(&nommu_region_sem);
+		if (evicted)
+			fput(evicted);
+		return freed ? freed : SHRINK_STOP;
+	}
+	up_write(&nommu_region_sem);
+	return SHRINK_STOP;
+}
+
+static int __init init_nugget_text_cache_shrinker(void)
+{
+	struct shrinker *s = shrinker_alloc(0, "nugget-text-cache");
+
+	if (!s)
+		return -ENOMEM;
+	s->count_objects = nugget_text_cache_count;
+	s->scan_objects = nugget_text_cache_scan;
+	shrinker_register(s);
+	return 0;
+}
+subsys_initcall(init_nugget_text_cache_shrinker);
+#endif
 
 int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
 {

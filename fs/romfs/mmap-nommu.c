@@ -7,6 +7,7 @@
 
 #include <linux/mm.h>
 #include <linux/mtd/super.h>
+#include <linux/uio.h>
 #include "internal.h"
 
 /*
@@ -75,9 +76,52 @@ static unsigned romfs_mmap_capabilities(struct file *file)
 	return mtd_mmap_capabilities(mtd);
 }
 
+#ifdef CONFIG_NUGGET
+/*
+ * Direct read bypassing the page cache on noMMU: lets large sequential reads
+ * (especially binfmt_flat loading /bin/busybox and /bin/nugdesk from hd0root)
+ * hit hdroot_read()'s 64 KB multi-sector SCSI PDMA fast path directly into the
+ * destination buffer instead of 4 KB folio-by-folio reads + double memcpy.
+ */
+static ssize_t romfs_read_iter(struct kiocb *iocb, struct iov_iter *to)
+{
+	struct inode *inode = file_inode(iocb->ki_filp);
+	loff_t pos = iocb->ki_pos;
+	loff_t size = i_size_read(inode);
+	size_t count = iov_iter_count(to);
+	void *dst;
+	int ret;
+
+	if (pos < 0)
+		return -EINVAL;
+	if (pos >= size || !count)
+		return 0;
+	if (count > size - pos)
+		count = size - pos;
+
+	if ((iov_iter_is_kvec(to) && to->nr_segs == 1) || iter_is_ubuf(to))
+		dst = (void __force *)iter_iov_addr(to);
+	else
+		return generic_file_read_iter(iocb, to);
+
+	ret = romfs_dev_read(inode->i_sb,
+			     ROMFS_I(inode)->i_dataoffset + pos,
+			     dst, count);
+	if (ret < 0)
+		return ret;
+	iocb->ki_pos = pos + count;
+	iov_iter_advance(to, count);
+	return count;
+}
+#endif
+
 const struct file_operations romfs_ro_fops = {
 	.llseek			= generic_file_llseek,
+#ifdef CONFIG_NUGGET
+	.read_iter		= romfs_read_iter,
+#else
 	.read_iter		= generic_file_read_iter,
+#endif
 	.splice_read		= filemap_splice_read,
 	.mmap_prepare		= romfs_mmap_prepare,
 	.get_unmapped_area	= romfs_get_unmapped_area,
