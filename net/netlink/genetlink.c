@@ -774,6 +774,9 @@ void *genl_sk_priv_get(struct genl_family *family, struct sock *sk)
  */
 int genl_register_family(struct genl_family *family)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#endif
 	int err, i;
 	int start = GENL_START_ALLOC, end = GENL_MAX_ID;
 
@@ -849,6 +852,9 @@ EXPORT_SYMBOL(genl_register_family);
  */
 int genl_unregister_family(const struct genl_family *family)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#endif
 	genl_lock_all();
 
 	if (!genl_family_find_byid(family->id)) {
@@ -1922,6 +1928,9 @@ static struct pernet_operations genl_pernet_ops = {
 
 static int __init genl_init(void)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#else
 	int err;
 
 	err = genl_register_family(&genl_ctrl);
@@ -1936,6 +1945,7 @@ static int __init genl_init(void)
 
 problem:
 	panic("GENL: Cannot register controller: %d\n", err);
+#endif
 }
 
 core_initcall(genl_init);

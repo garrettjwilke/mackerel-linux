@@ -1444,6 +1444,9 @@ static void nl_fib_input(struct sk_buff *skb)
 
 static int __net_init nl_fib_lookup_init(struct net *net)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#else
 	struct sock *sk;
 	struct netlink_kernel_cfg cfg = {
 		.input	= nl_fib_input,
@@ -1454,12 +1457,15 @@ static int __net_init nl_fib_lookup_init(struct net *net)
 		return -EAFNOSUPPORT;
 	net->ipv4.fibnl = sk;
 	return 0;
+#endif
 }
 
 static void nl_fib_lookup_exit(struct net *net)
 {
+#ifndef CONFIG_MACPLUS_RADIUS_TINY
 	netlink_kernel_release(net->ipv4.fibnl);
 	net->ipv4.fibnl = NULL;
+#endif
 }
 
 static void fib_disable_ip(struct net_device *dev, unsigned long event,

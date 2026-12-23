@@ -1658,7 +1658,10 @@ config FB_SH7760
 config FB_MACPLUS
 	bool "Macintosh Plus (or Lisa) built-in screen"
 	depends on FB=y && (MACPLUS || LISA)
-	select FB_SYSMEM_HELPERS
+	select FB_SYSMEM_FOPS
+	select FB_SYS_FILLRECT if FRAMEBUFFER_CONSOLE
+	select FB_SYS_COPYAREA if FRAMEBUFFER_CONSOLE
+	select FB_SYS_IMAGEBLIT if FRAMEBUFFER_CONSOLE
 	select FB_PROVIDE_GET_FB_UNMAPPED_AREA
 	help
 	  The 512x342 monochrome screen of the Apple Macintosh Plus.

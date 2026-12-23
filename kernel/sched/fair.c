@@ -9983,6 +9983,9 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu)
 static int
 select_task_rq_fair(struct task_struct *p, int prev_cpu, int wake_flags)
 {
+#if defined(CONFIG_MACPLUS_RADIUS_TINY) && NR_CPUS == 1
+	return 0;
+#endif
 	int sync = (wake_flags & WF_SYNC) && !(current->flags & PF_EXITING);
 	struct sched_domain *tmp, *sd = NULL;
 	int cpu = smp_processor_id();
@@ -13823,6 +13826,9 @@ static int sched_balance_rq(int this_cpu, struct rq *this_rq,
 			struct sched_domain *sd, enum cpu_idle_type idle,
 			int *continue_balancing)
 {
+#if defined(CONFIG_MACPLUS_RADIUS_TINY) && NR_CPUS == 1
+	return 0;
+#endif
 	int ld_moved, cur_ld_moved, active_balance = 0;
 	struct sched_domain *sd_parent = sd->parent;
 	struct sched_group *group;
@@ -14330,6 +14336,9 @@ update_newidle_cost(struct sched_domain *sd, u64 cost, unsigned int success)
  */
 static void sched_balance_domains(struct rq *rq, enum cpu_idle_type idle)
 {
+#if defined(CONFIG_MACPLUS_RADIUS_TINY) && NR_CPUS == 1
+	return;
+#endif
 	int continue_balancing = 1;
 	int cpu = rq->cpu;
 	int busy = idle != CPU_IDLE && !sched_idle_rq(rq);
@@ -14944,6 +14953,9 @@ static inline void nohz_newidle_balance(struct rq *this_rq) { }
 static int sched_balance_newidle(struct rq *this_rq, struct rq_flags *rf)
 	__must_hold(__rq_lockp(this_rq))
 {
+#if defined(CONFIG_MACPLUS_RADIUS_TINY) && NR_CPUS == 1
+	return 0;
+#endif
 	unsigned long next_balance = jiffies + HZ;
 	int this_cpu = this_rq->cpu;
 	int continue_balancing = 1;

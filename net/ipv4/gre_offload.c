@@ -270,6 +270,9 @@ static const struct net_offload gre_offload = {
 
 static int __init gre_offload_init(void)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#else
 	int err;
 
 	err = inet_add_offload(&gre_offload, IPPROTO_GRE);
@@ -283,5 +286,6 @@ static int __init gre_offload_init(void)
 #endif
 
 	return err;
+#endif
 }
 device_initcall(gre_offload_init);

@@ -985,6 +985,9 @@ INDIRECT_CALLABLE_SCOPE int udp4_gro_complete(struct sk_buff *skb, int nhoff)
 
 int __init udpv4_offload_init(void)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#else
 	net_hotdata.udpv4_offload = (struct net_offload) {
 		.callbacks = {
 			.gso_segment = udp4_ufo_fragment,
@@ -994,4 +997,5 @@ int __init udpv4_offload_init(void)
 	};
 
 	return inet_add_offload(&net_hotdata.udpv4_offload, IPPROTO_UDP);
+#endif
 }

@@ -321,6 +321,9 @@ static void reuseport_free_rcu(struct rcu_head *head)
  */
 int reuseport_add_sock(struct sock *sk, struct sock *sk2, bool bind_inany)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return -EOPNOTSUPP;
+#endif
 	struct sock_reuseport *old_reuse, *reuse;
 
 	if (!rcu_access_pointer(sk2->sk_reuseport_cb)) {
@@ -584,6 +587,9 @@ struct sock *reuseport_select_sock(struct sock *sk,
 				   struct sk_buff *skb,
 				   int hdr_len)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return NULL;
+#endif
 	struct sock_reuseport *reuse;
 	struct bpf_prog *prog;
 	struct sock *sk2 = NULL;

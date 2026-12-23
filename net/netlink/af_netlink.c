@@ -1348,6 +1348,10 @@ static int netlink_unicast_kernel(struct sock *sk, struct sk_buff *skb,
 int netlink_unicast(struct sock *ssk, struct sk_buff *skb,
 		    u32 portid, int nonblock)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	kfree_skb(skb);
+	return -ESRCH;
+#endif
 	struct sock *sk;
 	int err;
 	long timeo;
@@ -1385,6 +1389,9 @@ EXPORT_SYMBOL(netlink_unicast);
 
 int netlink_has_listeners(struct sock *sk, unsigned int group)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#else
 	int res = 0;
 	struct listeners *listeners;
 
@@ -1399,6 +1406,7 @@ int netlink_has_listeners(struct sock *sk, unsigned int group)
 	rcu_read_unlock();
 
 	return res;
+#endif
 }
 EXPORT_SYMBOL_GPL(netlink_has_listeners);
 
@@ -1535,6 +1543,10 @@ int netlink_broadcast_filtered(struct sock *ssk, struct sk_buff *skb,
 			       netlink_filter_fn filter,
 			       void *filter_data)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	kfree_skb(skb);
+	return -ESRCH;
+#endif
 	struct net *net = sock_net(ssk);
 	struct netlink_broadcast_data info;
 	struct sock *sk;
@@ -1634,6 +1646,9 @@ out:
  */
 int netlink_set_err(struct sock *ssk, u32 portid, u32 group, int code)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#endif
 	struct netlink_set_err_data info;
 	unsigned long flags;
 	struct sock *sk;
@@ -2031,6 +2046,9 @@ struct sock *
 __netlink_kernel_create(struct net *net, int unit, struct module *module,
 			struct netlink_kernel_cfg *cfg)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return NULL;
+#endif
 	struct socket *sock;
 	struct sock *sk;
 	struct netlink_sock *nlk;
@@ -2616,6 +2634,10 @@ EXPORT_SYMBOL(netlink_rcv_skb);
 int nlmsg_notify(struct sock *sk, struct sk_buff *skb, u32 portid,
 		 unsigned int group, int report, gfp_t flags)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	kfree_skb(skb);
+	return 0;
+#endif
 	int err = 0;
 
 	if (group) {
@@ -2958,6 +2980,9 @@ static int __init bpf_iter_register(void)
 
 static int __init netlink_proto_init(void)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#else
 	int i;
 	int err = proto_register(&netlink_proto, 0);
 
@@ -2993,6 +3018,7 @@ out:
 	return err;
 panic:
 	panic("netlink_init: Cannot allocate nl_table\n");
+#endif
 }
 
 core_initcall(netlink_proto_init);

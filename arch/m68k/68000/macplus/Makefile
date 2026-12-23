@@ -4,6 +4,9 @@ obj-$(CONFIG_MACPLUS_RADIUS16) += radius.o
 obj-$(CONFIG_NET) += sound.o sndfill.o
 obj-$(CONFIG_INPUT) += keyboard.o
 obj-$(CONFIG_MACPLUS_FLOPPY) += floppy.o iwm.o
+ifeq ($(CONFIG_MACPLUS_FLOPPY),)
+obj-$(CONFIG_MACPLUS_HDROOT) += hdroot.o
+endif
 obj-$(CONFIG_MACPLUS_MOUSE) += mouse.o
 obj-$(CONFIG_MACPLUS_PROF) += prof.o
 obj-$(CONFIG_MACPLUS_SCSI) += scsi.o

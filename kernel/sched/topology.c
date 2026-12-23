@@ -3081,6 +3081,11 @@ static int
 build_sched_domains(const struct cpumask *cpu_map, struct sched_domain_attr *attr,
 		    bool *multi_llcs)
 {
+#if defined(CONFIG_MACPLUS_RADIUS_TINY) && NR_CPUS == 1
+	if (multi_llcs)
+		*multi_llcs = false;
+	return 0;
+#endif
 	enum s_alloc alloc_state = sa_none;
 	bool has_multi_llcs = false;
 	struct sched_domain *sd;

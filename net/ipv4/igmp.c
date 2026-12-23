@@ -1128,6 +1128,10 @@ static bool igmp_heard_query(struct in_device *in_dev, struct sk_buff *skb,
 /* called in rcu_read_lock() section */
 int igmp_rcv(struct sk_buff *skb)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	kfree_skb(skb);
+	return 0;
+#endif
 	/* This basically follows the spec line by line -- see RFC1112 */
 	struct igmphdr *ih;
 	struct net_device *dev = skb->dev;
@@ -1891,6 +1895,9 @@ void ip_mc_remap(struct in_device *in_dev)
 
 void ip_mc_down(struct in_device *in_dev)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return;
+#endif
 	struct ip_mc_list *pmc;
 
 	ASSERT_RTNL();
@@ -1942,6 +1949,9 @@ void ip_mc_init_dev(struct in_device *in_dev)
 
 void ip_mc_up(struct in_device *in_dev)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return;
+#endif
 	struct ip_mc_list *pmc;
 
 	ASSERT_RTNL();
@@ -2400,6 +2410,9 @@ done:
  */
 int ip_mc_join_group(struct sock *sk, struct ip_mreqn *imr)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return -EOPNOTSUPP;
+#endif
 	return __ip_mc_join_group(sk, imr, MCAST_EXCLUDE);
 }
 EXPORT_SYMBOL(ip_mc_join_group);
@@ -2409,6 +2422,9 @@ EXPORT_SYMBOL(ip_mc_join_group);
 int ip_mc_join_group_ssm(struct sock *sk, struct ip_mreqn *imr,
 			 unsigned int mode)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return -EOPNOTSUPP;
+#endif
 	return __ip_mc_join_group(sk, imr, mode);
 }
 

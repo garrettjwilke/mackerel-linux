@@ -85,14 +85,15 @@ config MACPLUS_FLOPPY
 
 config MACPLUS_HDROOT
 	bool "Mac Plus: the root on the disk booted from, not in RAM"
-	depends on MACPLUS && MACPLUS_FLOPPY
+	depends on MACPLUS
 	select MACPLUS_SCSI
 	select MTD
 	select NUGGET_LOW_KERNEL
 	help
 	  The hard disk's system: the loader leaves the root's ROMfs on the
-	  disk (an HD20 or a SCSI disk), and floppy.c's hd0root reads it from
-	  there as an MTD device -- only what runs taken into RAM.
+	  disk (an HD20 or a SCSI disk), and hdroot.c (or floppy.c when
+	  MACPLUS_FLOPPY is enabled) reads it from there as an MTD device --
+	  only what runs taken into RAM.
 
 config MACPLUS_SCSI
 	bool

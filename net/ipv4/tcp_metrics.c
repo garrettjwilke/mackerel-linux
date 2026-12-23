@@ -302,6 +302,9 @@ static struct tcp_metrics_block *tcp_get_metrics(struct sock *sk,
 						 struct dst_entry *dst,
 						 bool create)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return NULL;
+#endif
 	struct tcp_metrics_block *tm;
 	struct inetpeer_addr saddr, daddr;
 	unsigned int hash;
@@ -349,6 +352,10 @@ static struct tcp_metrics_block *tcp_get_metrics(struct sock *sk,
  */
 void tcp_update_metrics(struct sock *sk)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	sk_dst_confirm(sk);
+	return;
+#endif
 	const struct inet_connection_sock *icsk = inet_csk(sk);
 	struct dst_entry *dst = __sk_dst_get(sk);
 	struct tcp_sock *tp = tcp_sk(sk);
@@ -1058,6 +1065,9 @@ static __net_initdata struct pernet_operations tcp_net_metrics_ops = {
 
 void __init tcp_metrics_init(void)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return;
+#endif
 	int ret;
 
 	tcp_metrics_hash_alloc();

@@ -1588,6 +1588,9 @@ EXPORT_SYMBOL_GPL(sk_attach_filter);
 
 int sk_reuseport_attach_filter(struct sock_fprog *fprog, struct sock *sk)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return -EOPNOTSUPP;
+#endif
 	struct bpf_prog *prog = __get_filter(fprog, sk);
 	int err, optmem_max;
 
@@ -1638,6 +1641,9 @@ int sk_attach_bpf(u32 ufd, struct sock *sk)
 
 int sk_reuseport_attach_bpf(u32 ufd, struct sock *sk)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return -EOPNOTSUPP;
+#endif
 	struct bpf_prog *prog;
 	int err, optmem_max;
 
@@ -11808,6 +11814,9 @@ EXPORT_SYMBOL_GPL(sk_detach_filter);
 
 int sk_get_filter(struct sock *sk, sockptr_t optval, unsigned int len)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#endif
 	struct sock_fprog_kern *fprog;
 	struct sk_filter *filter;
 	int ret = 0;

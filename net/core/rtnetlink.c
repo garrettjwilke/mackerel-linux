@@ -554,6 +554,9 @@ EXPORT_SYMBOL_GPL(rtnl_unregister_all);
  */
 int __rtnl_register_many(const struct rtnl_msg_handler *handlers, int n)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#else
 	const struct rtnl_msg_handler *handler;
 	int i, err;
 
@@ -572,6 +575,7 @@ int __rtnl_register_many(const struct rtnl_msg_handler *handlers, int n)
 	}
 
 	return err;
+#endif
 }
 EXPORT_SYMBOL_GPL(__rtnl_register_many);
 
@@ -993,17 +997,23 @@ EXPORT_SYMBOL(rtnl_unicast);
 void rtnl_notify(struct sk_buff *skb, struct net *net, u32 pid, u32 group,
 		 const struct nlmsghdr *nlh, gfp_t flags)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	kfree_skb(skb);
+#else
 	struct sock *rtnl = net->rtnl;
 
 	nlmsg_notify(rtnl, skb, pid, group, nlmsg_report(nlh), flags);
+#endif
 }
 EXPORT_SYMBOL(rtnl_notify);
 
 void rtnl_set_sk_err(struct net *net, u32 group, int error)
 {
+#ifndef CONFIG_MACPLUS_RADIUS_TINY
 	struct sock *rtnl = net->rtnl;
 
 	netlink_set_err(rtnl, 0, group, error);
+#endif
 }
 EXPORT_SYMBOL(rtnl_set_sk_err);
 
@@ -4613,9 +4623,13 @@ errout:
 void rtmsg_ifinfo_send(struct sk_buff *skb, struct net_device *dev, gfp_t flags,
 		       u32 portid, const struct nlmsghdr *nlh)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	kfree_skb(skb);
+#else
 	struct net *net = dev_net(dev);
 
 	rtnl_notify(skb, net, portid, RTNLGRP_LINK, nlh, flags);
+#endif
 }
 
 static void rtmsg_ifinfo_event(int type, struct net_device *dev,
@@ -4623,6 +4637,9 @@ static void rtmsg_ifinfo_event(int type, struct net_device *dev,
 			       gfp_t flags, int *new_nsid, int new_ifindex,
 			       u32 portid, const struct nlmsghdr *nlh)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return;
+#else
 	struct sk_buff *skb;
 
 	if (dev->reg_state != NETREG_REGISTERED)
@@ -4632,6 +4649,7 @@ static void rtmsg_ifinfo_event(int type, struct net_device *dev,
 				     new_ifindex, portid, nlh);
 	if (skb)
 		rtmsg_ifinfo_send(skb, dev, flags, portid, nlh);
+#endif
 }
 
 void rtmsg_ifinfo(int type, struct net_device *dev, unsigned int change,
@@ -7280,6 +7298,9 @@ static const struct rtnl_msg_handler rtnetlink_rtnl_msg_handlers[] __initconst =
 
 void __init rtnetlink_init(void)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return;
+#else
 	if (register_pernet_subsys(&rtnetlink_net_ops))
 		panic("rtnetlink_init: cannot initialize rtnetlink\n");
 
@@ -7291,5 +7312,6 @@ void __init rtnetlink_init(void)
 	rtnl_net_wq = create_workqueue("rtnl_net");
 	if (!rtnl_net_wq)
 		panic("Could not create rtnl_net workq");
+#endif
 #endif
 }

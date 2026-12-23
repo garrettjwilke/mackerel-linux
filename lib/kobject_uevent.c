@@ -823,7 +823,11 @@ static struct pernet_operations uevent_net_ops = {
 
 static int __init kobject_uevent_init(void)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#else
 	return register_pernet_subsys(&uevent_net_ops);
+#endif
 }
 
 

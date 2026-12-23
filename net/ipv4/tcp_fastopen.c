@@ -93,6 +93,9 @@ out:
 
 void tcp_fastopen_init_key_once(struct net *net)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return;
+#endif
 	u8 key[TCP_FASTOPEN_KEY_LENGTH];
 	struct tcp_fastopen_context *ctxt;
 
@@ -506,6 +509,10 @@ fastopen:
 bool tcp_fastopen_cookie_check(struct sock *sk, u16 *mss,
 			       struct tcp_fastopen_cookie *cookie)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	cookie->len = -1;
+	return false;
+#endif
 	const struct dst_entry *dst;
 
 	tcp_fastopen_cache_get(sk, mss, cookie);
@@ -537,6 +544,9 @@ bool tcp_fastopen_cookie_check(struct sock *sk, u16 *mss,
  */
 bool tcp_fastopen_defer_connect(struct sock *sk, int *err)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return false;
+#endif
 	struct tcp_fastopen_cookie cookie = { .len = 0 };
 	struct tcp_sock *tp = tcp_sk(sk);
 	u16 mss;

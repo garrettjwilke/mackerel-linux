@@ -175,6 +175,7 @@ static int macplusfb_mmap(struct fb_info *info, struct vm_area_struct *vma)
 	return 0;
 }
 
+#ifdef CONFIG_FRAMEBUFFER_CONSOLE
 /*
  * The console's drawing, for this screen. The generic sys_imageblit draws a
  * 1-bit image onto a 1-bit screen a pixel at a time when it isn't 32-bit
@@ -300,6 +301,7 @@ static void macplusfb_copyarea(struct fb_info *info, const struct fb_copyarea *a
 			d[xe] = (d[xe] & ~rm) | (s[xe] & rm);
 	}
 }
+#endif /* CONFIG_FRAMEBUFFER_CONSOLE */
 
 #ifdef CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER
 /*
@@ -342,9 +344,11 @@ static const struct fb_ops macplusfb_ops = {
 #ifdef CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER
 	.fb_open	= macplusfb_open,
 #endif
+#ifdef CONFIG_FRAMEBUFFER_CONSOLE
 	.fb_fillrect	= sys_fillrect,
 	.fb_copyarea	= macplusfb_copyarea,
 	.fb_imageblit	= macplusfb_imageblit,
+#endif
 	.fb_mmap	= macplusfb_mmap,
 #ifndef CONFIG_LISA
 	.fb_ioctl	= macplusfb_ioctl,
@@ -352,12 +356,14 @@ static const struct fb_ops macplusfb_ops = {
 #endif
 };
 
+#ifdef CONFIG_FRAMEBUFFER_CONSOLE
 /*
  * fbcon builds each run of characters here before drawing it. fbdev
  * would kmalloc 8 KB; fbcon splits a run to fit, and a whole row (120
  * characters of 6x11: 990 bytes) fits in 1 KB.
  */
 static u8 macplusfb_pixmap[1024] __aligned(4);
+#endif
 
 static int macplusfb_probe(struct platform_device *pdev)
 {
@@ -384,15 +390,17 @@ static int macplusfb_probe(struct platform_device *pdev)
 	 */
 	info->flags = FBINFO_VIRTFB | FBINFO_READS_FAST;
 	info->screen_buffer = (void *)res->start;	/* no MMU: physical = virtual */
+#ifdef CONFIG_FRAMEBUFFER_CONSOLE
 	info->pixmap.addr = macplusfb_pixmap;
 	info->pixmap.size = sizeof(macplusfb_pixmap);
 	info->pixmap.flags = FB_PIXMAP_SYSTEM;
 	info->pixmap.buf_align = 1;	/* (what fbdev sets for its own) */
 	info->pixmap.scan_align = 1;
 	info->pixmap.access_align = 32;
+#endif
 
 	screen_console_stop();	/* fbcon takes the screen from here */
-#ifndef CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER
+#if defined(CONFIG_FRAMEBUFFER_CONSOLE) && !defined(CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER)
 	/*
 	 * Start from all black: fbcon's text grid (85x31 of 6x11) leaves a
 	 * 2-pixel strip on the right and a row at the bottom that it never

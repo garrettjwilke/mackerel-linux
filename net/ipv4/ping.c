@@ -956,6 +956,10 @@ int ping_queue_rcv_skb(struct sock *sk, struct sk_buff *skb)
 
 enum skb_drop_reason ping_rcv(struct sk_buff *skb)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	kfree_skb_reason(skb, SKB_DROP_REASON_NO_SOCKET);
+	return SKB_DROP_REASON_NO_SOCKET;
+#endif
 	struct net *net = dev_net(skb->dev);
 	struct icmphdr *icmph = icmp_hdr(skb);
 	struct sock *sk;
@@ -1151,18 +1155,26 @@ static struct pernet_operations ping_v4_net_ops = {
 
 int __init ping_proc_init(void)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#endif
 	return register_pernet_subsys(&ping_v4_net_ops);
 }
 
 void ping_proc_exit(void)
 {
+#ifndef CONFIG_MACPLUS_RADIUS_TINY
 	unregister_pernet_subsys(&ping_v4_net_ops);
+#endif
 }
 
 #endif
 
 void __init ping_init(void)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return;
+#endif
 	int i;
 
 	for (i = 0; i < PING_HTABLE_SIZE; i++)

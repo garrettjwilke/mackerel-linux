@@ -483,6 +483,9 @@ INDIRECT_CALLABLE_SCOPE int tcp4_gro_complete(struct sk_buff *skb, int thoff)
 
 int __init tcpv4_offload_init(void)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#else
 	net_hotdata.tcpv4_offload = (struct net_offload) {
 		.callbacks = {
 			.gso_segment	=	tcp4_gso_segment,
@@ -491,4 +494,5 @@ int __init tcpv4_offload_init(void)
 		},
 	};
 	return inet_add_offload(&net_hotdata.tcpv4_offload, IPPROTO_TCP);
+#endif
 }

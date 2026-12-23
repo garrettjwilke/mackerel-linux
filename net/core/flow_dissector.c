@@ -1062,6 +1062,9 @@ bool __skb_flow_dissect(const struct net *net,
 			void *target_container, const void *data,
 			__be16 proto, int nhoff, int hlen, unsigned int flags)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return false;
+#endif
 	struct flow_dissector_key_control *key_control;
 	struct flow_dissector_key_basic *key_basic;
 	struct flow_dissector_key_addrs *key_addrs;

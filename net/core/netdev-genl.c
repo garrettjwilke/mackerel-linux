@@ -1512,6 +1512,9 @@ static struct notifier_block netdev_genl_nb = {
 
 static int __init netdev_genl_init(void)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#else
 	int err;
 
 	err = register_netdevice_notifier(&netdev_genl_nb);
@@ -1527,6 +1530,7 @@ static int __init netdev_genl_init(void)
 err_unreg_ntf:
 	unregister_netdevice_notifier(&netdev_genl_nb);
 	return err;
+#endif
 }
 
 subsys_initcall(netdev_genl_init);
