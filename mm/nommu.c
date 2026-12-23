@@ -39,6 +39,7 @@
 #include <linux/uaccess.h>
 #include <linux/uio.h>
 #if defined(CONFIG_NUGGET) && !defined(CONFIG_LISA)
+#include <linux/proc_fs.h>
 #include <linux/romfs_fs.h>
 #include <linux/shrinker.h>
 #endif
@@ -554,6 +555,7 @@ static void region_free_pages(struct vm_region *r)
  * when do_mmap_private() or memory reclaim needs RAM.
  */
 static struct vm_region *nugget_text_cache;
+static bool nugget_text_cache_enabled = true;
 
 static struct file *nugget_evict_text_cache_locked(void)
 {
@@ -588,7 +590,8 @@ static void __put_nommu_region(struct vm_region *region)
 
 	if (--region->vm_usage == 0) {
 #if defined(CONFIG_NUGGET) && !defined(CONFIG_LISA)
-		if (region != nugget_text_cache &&
+		if (nugget_text_cache_enabled &&
+		    region != nugget_text_cache &&
 		    region->vm_top > region->vm_start &&
 		    region->vm_file &&
 		    file_inode(region->vm_file)->i_sb->s_magic == ROMFS_MAGIC &&
@@ -2404,10 +2407,60 @@ static unsigned long nugget_text_cache_scan(struct shrinker *s,
 	return SHRINK_STOP;
 }
 
+static ssize_t nugget_tc_read(struct file *f, char __user *ubuf,
+			      size_t count, loff_t *ppos)
+{
+	char buf[32];
+	unsigned long kb = 0;
+	int len;
+
+	down_read(&nommu_region_sem);
+	if (nugget_text_cache && nugget_text_cache->vm_usage == 1)
+		kb = (nugget_text_cache->vm_top - nugget_text_cache->vm_start) >> 10;
+	len = scnprintf(buf, sizeof(buf), "%d %lu\n",
+			nugget_text_cache_enabled ? 1 : 0, kb);
+	up_read(&nommu_region_sem);
+	return simple_read_from_buffer(ubuf, count, ppos, buf, len);
+}
+
+static ssize_t nugget_tc_write(struct file *f, const char __user *ubuf,
+			       size_t count, loff_t *ppos)
+{
+	char c;
+
+	if (!count)
+		return 0;
+	if (get_user(c, ubuf))
+		return -EFAULT;
+	if (c == '0' || c == 'c' || c == 'C') {
+		struct file *evicted;
+
+		down_write(&nommu_region_sem);
+		if (c == '0')
+			nugget_text_cache_enabled = false;
+		evicted = nugget_evict_text_cache_locked();
+		up_write(&nommu_region_sem);
+		if (evicted)
+			fput(evicted);
+	} else if (c == '1') {
+		down_write(&nommu_region_sem);
+		nugget_text_cache_enabled = true;
+		up_write(&nommu_region_sem);
+	}
+	return count;
+}
+
+static const struct proc_ops nugget_tc_ops = {
+	.proc_read  = nugget_tc_read,
+	.proc_write = nugget_tc_write,
+	.proc_lseek = default_llseek,
+};
+
 static int __init init_nugget_text_cache_shrinker(void)
 {
 	struct shrinker *s = shrinker_alloc(0, "nugget-text-cache");
 
+	proc_create("nugget_text_cache", 0644, NULL, &nugget_tc_ops);
 	if (!s)
 		return -ENOMEM;
 	s->count_objects = nugget_text_cache_count;
@@ -2415,7 +2468,7 @@ static int __init init_nugget_text_cache_shrinker(void)
 	shrinker_register(s);
 	return 0;
 }
-subsys_initcall(init_nugget_text_cache_shrinker);
+device_initcall(init_nugget_text_cache_shrinker);
 #endif
 
 int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
