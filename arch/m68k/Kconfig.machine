@@ -22,6 +22,9 @@ config MACPLUS
 	bool "Apple Macintosh Plus (68000, NOMMU)"
 	depends on M68000
 	select NUGGET
+	select FONT_SUPPORT
+	select FONTS
+	select FONT_6x11
 	help
 	  Support for the Apple Macintosh Plus (and 512Ke) running without an
 	  MMU. The kernel is loaded by a Mac OS application, takes over the
