@@ -5575,6 +5575,9 @@ static struct netdev_rx_queue *netif_get_rxqueue(struct sk_buff *skb)
 u32 bpf_prog_run_generic_xdp(struct sk_buff *skb, struct xdp_buff *xdp,
 			     const struct bpf_prog *xdp_prog)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return XDP_PASS;
+#else
 	void *orig_data, *orig_data_end, *hard_start;
 	struct netdev_rx_queue *rxqueue;
 	bool orig_bcast, orig_host;
@@ -5676,6 +5679,7 @@ u32 bpf_prog_run_generic_xdp(struct sk_buff *skb, struct xdp_buff *xdp,
 	}
 
 	return act;
+#endif
 }
 
 static int
@@ -5786,6 +5790,9 @@ static DEFINE_STATIC_KEY_FALSE(generic_xdp_needed_key);
 
 int do_xdp_generic(const struct bpf_prog *xdp_prog, struct sk_buff **pskb)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return XDP_PASS;
+#else
 	struct bpf_net_context __bpf_net_ctx, *bpf_net_ctx;
 
 	if (xdp_prog) {
@@ -5817,6 +5824,7 @@ out_redir:
 	bpf_net_ctx_clear(bpf_net_ctx);
 	kfree_skb_reason(*pskb, SKB_DROP_REASON_XDP);
 	return XDP_DROP;
+#endif
 }
 EXPORT_SYMBOL_GPL(do_xdp_generic);
 
@@ -6492,6 +6500,9 @@ static void __netif_receive_skb_list(struct list_head *head)
 
 static int generic_xdp_install(struct net_device *dev, struct netdev_bpf *xdp)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return -EOPNOTSUPP;
+#else
 	struct bpf_prog *old = rtnl_dereference(dev->xdp_prog);
 	struct bpf_prog *new = xdp->prog;
 	int ret = 0;
@@ -6517,6 +6528,7 @@ static int generic_xdp_install(struct net_device *dev, struct netdev_bpf *xdp)
 	}
 
 	return ret;
+#endif
 }
 
 static int netif_receive_skb_internal(struct sk_buff *skb)

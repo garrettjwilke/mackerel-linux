@@ -7697,12 +7697,12 @@ void __meminit kswapd_run(int nid)
 {
 	pg_data_t *pgdat = NODE_DATA(nid);
 
-#ifdef CONFIG_LISA
+#if defined(CONFIG_LISA) || defined(CONFIG_MACPLUS)
 	/*
-	 * The Lisa: no kswapd. A thread is ~7 KB of its RAM (a stack, a task,
-	 * its signal handlers), and what it would do in the background, an
-	 * allocation short of memory does itself (direct reclaim); with none
-	 * waiting, wakeup_kswapd finds no one and returns.
+	 * Lisa and Mac Plus: no kswapd. A thread is ~7 KB of RAM (a stack, a
+	 * task, its signal handlers), and what it would do in the background,
+	 * an allocation short of memory does itself (direct reclaim); with
+	 * none waiting, wakeup_kswapd finds no one and returns.
 	 */
 	return;
 #endif

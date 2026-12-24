@@ -2035,7 +2035,7 @@ static int hd_rd(u32 block, int n)	/* (n blocks into hd.buf) */
  * root in RAM took 1. The root never changes on the disk: nothing to
  * invalidate.
  */
-#define HDC_N		4
+#define HDC_N		1		/* idle desktop: one 8 KB root chunk, not four */
 #define HDC_BLOCKS	HD_MAXREAD
 static struct { u32 block; u32 used; u8 *data; } hdc[HDC_N];
 static u32 hdc_clock;

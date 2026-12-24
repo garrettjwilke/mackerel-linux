@@ -41,7 +41,7 @@
 #ifdef CONFIG_MACPLUS_RADIUS16
 #define MACFAT_IO_CHUNK		8192
 #else
-#define MACFAT_IO_CHUNK		4096
+#define MACFAT_IO_CHUNK		1024	/* idle Home/Apps mounts: 1 KB scratch, not 4 KB */
 #endif
 #define MACFAT_PATH_MAX		300
 /* Build CLMT for files at least this large (titles.idx / article shards). */

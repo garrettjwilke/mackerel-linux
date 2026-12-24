@@ -40,6 +40,7 @@
 #include <net/route.h>
 #include <net/xfrm.h>
 
+#ifndef CONFIG_MACPLUS_RADIUS_TINY
 static bool ip_exceeds_mtu(const struct sk_buff *skb, unsigned int mtu)
 {
 	if (skb->len <= mtu)
@@ -79,9 +80,14 @@ static int ip_forward_finish(struct net *net, struct sock *sk, struct sk_buff *s
 	skb_clear_tstamp(skb);
 	return dst_output(net, sk, skb);
 }
+#endif
 
 int ip_forward(struct sk_buff *skb)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	kfree_skb(skb);
+	return NET_RX_DROP;
+#else
 	u32 mtu;
 	struct iphdr *iph;	/* Our header */
 	struct rtable *rt;	/* Route we use */
@@ -178,4 +184,5 @@ too_many_hops:
 drop:
 	kfree_skb_reason(skb, reason);
 	return NET_RX_DROP;
+#endif
 }

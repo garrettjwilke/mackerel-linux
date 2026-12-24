@@ -3,6 +3,7 @@
 #include <linux/ethtool_netlink.h>
 #include <linux/net_tstamp.h>
 #include <linux/phy.h>
+#include <linux/string.h>
 #include <linux/rtnetlink.h>
 #include <linux/ptp_clock_kernel.h>
 #include <linux/phy_link_topology.h>
@@ -1067,6 +1068,13 @@ int ethtool_get_ts_info_by_phc(struct net_device *dev,
 int __ethtool_get_ts_info(struct net_device *dev,
 			  struct kernel_ethtool_ts_info *info)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	memset(info, 0, sizeof(*info));
+	info->so_timestamping = SOF_TIMESTAMPING_RX_SOFTWARE |
+				SOF_TIMESTAMPING_SOFTWARE;
+	info->phc_index = -1;
+	return 0;
+#else
 	struct hwtstamp_provider *hwprov;
 	int err = 0;
 
@@ -1104,6 +1112,7 @@ int __ethtool_get_ts_info(struct net_device *dev,
 	err = ethtool_get_ts_info_by_phc(dev, info, &hwprov->desc);
 	rcu_read_unlock();
 	return err;
+#endif
 }
 
 bool net_support_hwtstamp_qualifier(struct net_device *dev,
@@ -1129,6 +1138,9 @@ bool net_support_hwtstamp_qualifier(struct net_device *dev,
 
 int ethtool_get_phc_vclocks(struct net_device *dev, int **vclock_index)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return 0;
+#else
 	struct kernel_ethtool_ts_info info = { };
 	int num = 0;
 
@@ -1136,6 +1148,7 @@ int ethtool_get_phc_vclocks(struct net_device *dev, int **vclock_index)
 		num = ptp_get_vclocks_index(info.phc_index, vclock_index);
 
 	return num;
+#endif
 }
 EXPORT_SYMBOL(ethtool_get_phc_vclocks);
 

@@ -4688,6 +4688,9 @@ EXPORT_SYMBOL_GPL(bpf_master_redirect_enabled_key);
 
 u32 xdp_master_redirect(struct xdp_buff *xdp)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return XDP_ABORTED;
+#else
 	struct bpf_redirect_info *ri = bpf_net_ctx_get_ri();
 	struct net_device *master, *slave;
 
@@ -4707,6 +4710,7 @@ u32 xdp_master_redirect(struct xdp_buff *xdp)
 		return XDP_REDIRECT;
 	}
 	return XDP_TX;
+#endif
 }
 EXPORT_SYMBOL_GPL(xdp_master_redirect);
 
@@ -4895,6 +4899,9 @@ int xdp_do_generic_redirect(struct net_device *dev, struct sk_buff *skb,
 			    struct xdp_buff *xdp,
 			    const struct bpf_prog *xdp_prog)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return -EOPNOTSUPP;
+#else
 	struct bpf_redirect_info *ri = bpf_net_ctx_get_ri();
 	enum bpf_map_type map_type = ri->map_type;
 	void *fwd = ri->tgt_value;
@@ -4927,6 +4934,7 @@ int xdp_do_generic_redirect(struct net_device *dev, struct sk_buff *skb,
 err:
 	_trace_xdp_redirect_err(dev, xdp_prog, ri->tgt_index, err);
 	return err;
+#endif
 }
 
 BPF_CALL_2(bpf_xdp_redirect, u32, ifindex, u64, flags)
@@ -11816,7 +11824,7 @@ int sk_get_filter(struct sock *sk, sockptr_t optval, unsigned int len)
 {
 #ifdef CONFIG_MACPLUS_RADIUS_TINY
 	return 0;
-#endif
+#else
 	struct sock_fprog_kern *fprog;
 	struct sk_filter *filter;
 	int ret = 0;
@@ -11856,6 +11864,7 @@ int sk_get_filter(struct sock *sk, sockptr_t optval, unsigned int len)
 out:
 	sockopt_release_sock(sk);
 	return ret;
+#endif
 }
 
 #ifdef CONFIG_INET
@@ -11880,6 +11889,9 @@ struct sock *bpf_run_sk_reuseport(struct sock_reuseport *reuse, struct sock *sk,
 				  struct sock *migrating_sk,
 				  u32 hash)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return ERR_PTR(-EOPNOTSUPP);
+#else
 	struct sk_reuseport_kern reuse_kern;
 	enum sk_action action;
 
@@ -11890,6 +11902,7 @@ struct sock *bpf_run_sk_reuseport(struct sock_reuseport *reuse, struct sock *sk,
 		return reuse_kern.selected_sk;
 	else
 		return ERR_PTR(-ECONNREFUSED);
+#endif
 }
 
 BPF_CALL_4(sk_select_reuseport, struct sk_reuseport_kern *, reuse_kern,
@@ -12349,7 +12362,11 @@ DEFINE_BPF_DISPATCHER(xdp)
 
 void bpf_prog_change_xdp(struct bpf_prog *prev_prog, struct bpf_prog *prog)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return;
+#else
 	bpf_dispatcher_change_prog(BPF_DISPATCHER_PTR(xdp), prev_prog, prog);
+#endif
 }
 
 BTF_ID_LIST_GLOBAL(btf_sock_ids, MAX_BTF_SOCK_TYPE)

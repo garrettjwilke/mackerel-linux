@@ -116,6 +116,10 @@ static void mem_allocator_disconnect(void *allocator)
 
 void xdp_unreg_mem_model(struct xdp_mem_info *mem)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	mem->id = 0;
+	mem->type = 0;
+#else
 	struct xdp_mem_allocator *xa;
 	int type = mem->type;
 	int id = mem->id;
@@ -131,22 +135,31 @@ void xdp_unreg_mem_model(struct xdp_mem_info *mem)
 		xa = rhashtable_lookup_fast(mem_id_ht, &id, mem_id_rht_params);
 		page_pool_destroy(xa->page_pool);
 	}
+#endif
 }
 EXPORT_SYMBOL_GPL(xdp_unreg_mem_model);
 
 void xdp_rxq_info_unreg_mem_model(struct xdp_rxq_info *xdp_rxq)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return;
+#else
 	if (xdp_rxq->reg_state != REG_STATE_REGISTERED) {
 		WARN(1, "Missing register, driver bug");
 		return;
 	}
 
 	xdp_unreg_mem_model(&xdp_rxq->mem);
+#endif
 }
 EXPORT_SYMBOL_GPL(xdp_rxq_info_unreg_mem_model);
 
 void xdp_rxq_info_unreg(struct xdp_rxq_info *xdp_rxq)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	xdp_rxq->reg_state = REG_STATE_UNREGISTERED;
+	xdp_rxq->dev = NULL;
+#else
 	/* Simplify driver cleanup code paths, allow unreg "unused" */
 	if (xdp_rxq->reg_state == REG_STATE_UNUSED)
 		return;
@@ -155,6 +168,7 @@ void xdp_rxq_info_unreg(struct xdp_rxq_info *xdp_rxq)
 
 	xdp_rxq->reg_state = REG_STATE_UNREGISTERED;
 	xdp_rxq->dev = NULL;
+#endif
 }
 EXPORT_SYMBOL_GPL(xdp_rxq_info_unreg);
 
@@ -168,6 +182,15 @@ int __xdp_rxq_info_reg(struct xdp_rxq_info *xdp_rxq,
 		       struct net_device *dev, u32 queue_index,
 		       unsigned int napi_id, u32 frag_size)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	if (!dev)
+		return -ENODEV;
+	xdp_rxq->dev = dev;
+	xdp_rxq->queue_index = queue_index;
+	xdp_rxq->frag_size = frag_size;
+	xdp_rxq->reg_state = REG_STATE_REGISTERED;
+	return 0;
+#else
 	if (!dev) {
 		WARN(1, "Missing net_device from driver");
 		return -ENODEV;
@@ -191,6 +214,7 @@ int __xdp_rxq_info_reg(struct xdp_rxq_info *xdp_rxq,
 
 	xdp_rxq->reg_state = REG_STATE_REGISTERED;
 	return 0;
+#endif
 }
 EXPORT_SYMBOL_GPL(__xdp_rxq_info_reg);
 
@@ -395,12 +419,16 @@ EXPORT_SYMBOL_GPL(xdp_reg_page_pool);
  */
 void xdp_unreg_page_pool(const struct page_pool *pool)
 {
+#ifdef CONFIG_MACPLUS_RADIUS_TINY
+	return;
+#else
 	struct xdp_mem_info mem = {
 		.type	= MEM_TYPE_PAGE_POOL,
 		.id	= pool->xdp_mem_id,
 	};
 
 	xdp_unreg_mem_model(&mem);
+#endif
 }
 EXPORT_SYMBOL_GPL(xdp_unreg_page_pool);
 

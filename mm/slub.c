@@ -283,12 +283,20 @@ void *fixup_red_left(struct kmem_cache *s, void *p)
  * sort the partial list by the number of objects in use.
  */
 #define MAX_PARTIAL 10
+#elif defined(CONFIG_NUGGET) && !defined(CONFIG_LISA) && defined(CONFIG_MACPLUS_HDROOT)
+/*
+ * HD NugDesk draws without a Unix-socket window server, and the idle
+ * desktop needs the RAM. Empty slabs go back at once, as on the Lisa.
+ */
+#define MIN_PARTIAL 0
+#define MAX_PARTIAL 0
 #elif defined(CONFIG_NUGGET) && !defined(CONFIG_LISA)
 /*
- * Mac Plus: keep a cache's last slab when it empties (the free path counts
- * the slab itself among the partial ones, hence 2). With none kept, steady
- * traffic (Nano-X over a Unix socket) allocates, builds and frees a slab
- * for every message, which costs more than the drawing on a 68000.
+ * Mac Plus floppy/Nano-X: keep a cache's last slab when it empties (the
+ * free path counts the slab itself among the partial ones, hence 2). With
+ * none kept, steady traffic (Nano-X over a Unix socket) allocates, builds
+ * and frees a slab for every message, which costs more than the drawing
+ * on a 68000.
  */
 #define MIN_PARTIAL 2
 #define MAX_PARTIAL 2

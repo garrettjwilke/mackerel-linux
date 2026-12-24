@@ -6,7 +6,7 @@
 menuconfig FB
 	tristate "Support for frame buffer device drivers"
 	select FB_CORE
-	select FB_NOTIFY
+	select FB_NOTIFY if !MACPLUS || FRAMEBUFFER_CONSOLE
 	help
 	  The frame buffer device provides an abstraction for the graphics
 	  hardware. It represents the frame buffer of some video hardware and

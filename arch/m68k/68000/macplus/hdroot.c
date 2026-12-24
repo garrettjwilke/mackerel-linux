@@ -17,7 +17,7 @@
 
 #define MACFD_STATUS	_IOR(2, 0x60, int)
 #define HD_MAXREAD	16
-#define HDC_N		4
+#define HDC_N		1		/* idle desktop: one 8 KB root chunk, not four */
 #define HDC_BLOCKS	HD_MAXREAD
 
 static DEFINE_MUTEX(hd_mutex);
